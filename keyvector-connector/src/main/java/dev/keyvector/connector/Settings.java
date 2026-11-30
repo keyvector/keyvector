@@ -8,6 +8,7 @@ import dev.keyvector.connector.model.Chunker;
 import dev.keyvector.connector.model.MetadataMapper;
 import dev.keyvector.connector.model.Planner;
 import dev.keyvector.connector.model.TextTemplate;
+import dev.keyvector.core.config.KeyspacesConfig;
 
 import static dev.keyvector.core.config.KeyspacesConfig.getConfigValue;
 
@@ -57,45 +58,99 @@ public record Settings(
     int rerankMaxTokens) {
 
     public static Settings from(Config c) {
+        return read(c, false);
+    }
+
+    /** The prefix that names the target a migration moves to. */
+    public static final String NEXT = "keyvector.next";
+
+    /**
+     * The index a model migration is moving to, from {@code keyvector.next}, or null when no
+     * migration is under way. Its {@code embedder} block, when given, replaces the current one
+     * whole: a pinned revision, a prefix or a dimension count belongs to one model, and quietly
+     * inheriting the old model's would embed with the wrong one. Without it the current
+     * embedder is kept (a migration that only re-chunks). {@code sink} and {@code sync} keys
+     * fall back to the current ones one at a time, and {@code sink.vector-index} is required:
+     * writing two models' vectors into one index is the thing a migration exists to avoid.
+     */
+    public static Settings next(Config c) {
+        if (!section(c, NEXT)) {
+            return null;
+        }
+        Settings current = from(c);
+        Settings next = read(c, true);
+        if (next.vectorBucket().equals(current.vectorBucket()) && next.vectorIndex().equals(current.vectorIndex())) {
+            throw new IllegalArgumentException("next.sink.vector-index is the index already in use (" + current.vectorIndex()
+                + "); a migration writes to a new, empty index");
+        }
+        return next;
+    }
+
+    private static Settings read(Config c, boolean next) {
         String region = getConfigValue(c, "keyvector.stream.region", "", true);
+        String emb = next && section(c, NEXT + ".embedder") ? NEXT + ".embedder" : "keyvector.embedder";
+        Paths p = new Paths(c, next ? NEXT : null);
         return new Settings(
             region,
             getConfigValue(c, "keyvector.stream.keyspace-name", "", true),
             getConfigValue(c, "keyvector.stream.table-name", "", true),
-            getConfigValue(c, "keyvector.sync.text-columns", List.<String>of(), false),
-            getConfigValue(c, "keyvector.sync.text-template", "", false),
-            getConfigValue(c, "keyvector.sync.max-text-chars", 8000, false),
-            getConfigValue(c, "keyvector.sync.metadata-columns", List.<String>of(), false),
-            getConfigValue(c, "keyvector.sync.store-text-as", "", false),
-            getConfigValue(c, "keyvector.sync.key-columns", List.<String>of(), false),
-            Planner.EmptyText.valueOf(getConfigValue(c, "keyvector.sync.on-empty-text", "delete", false).trim().toUpperCase()),
-            getConfigValue(c, "keyvector.embedder.type", "bedrock", false).trim().toLowerCase(),
-            getConfigValue(c, "keyvector.embedder.model", "amazon.titan-embed-text-v2:0", false),
-            getConfigValue(c, "keyvector.embedder.dimensions", 0, true),
-            getConfigValue(c, "keyvector.embedder.url", "", false),
-            getConfigValue(c, "keyvector.embedder.api-key-env", "", false),
-            getConfigValue(c, "keyvector.embedder.batch-size", 32, false),
-            getConfigValue(c, "keyvector.embedder.concurrency", 4, false),
-            getConfigValue(c, "keyvector.embedder.requests-per-minute", 0, false),
-            getConfigValue(c, "keyvector.embedder.normalize", true, false),
-            getConfigValue(c, "keyvector.embedder.document-prefix", "", false),
-            getConfigValue(c, "keyvector.embedder.query-prefix", "", false),
-            getConfigValue(c, "keyvector.embedder.model-path", "", false),
-            getConfigValue(c, "keyvector.embedder.model-revision", "main", false),
-            getConfigValue(c, "keyvector.embedder.onnx-file", "", false),
-            getConfigValue(c, "keyvector.embedder.max-tokens", 0, false),
-            getConfigValue(c, "keyvector.embedder.threads", 0, false),
-            getConfigValue(c, "keyvector.sink.type", "s3vectors", false).trim().toLowerCase(),
-            getConfigValue(c, "keyvector.sink.vector-bucket", "", true),
-            getConfigValue(c, "keyvector.sink.vector-index", "", true),
-            getConfigValue(c, "keyvector.sync.chunk-words", 0, false),
-            getConfigValue(c, "keyvector.sync.chunk-overlap-words", -1, false),
-            getConfigValue(c, "keyvector.sync.max-chunks", 100, false),
+            getConfigValue(c, p.of("sync.text-columns"), List.<String>of(), false),
+            getConfigValue(c, p.of("sync.text-template"), "", false),
+            getConfigValue(c, p.of("sync.max-text-chars"), 8000, false),
+            getConfigValue(c, p.of("sync.metadata-columns"), List.<String>of(), false),
+            getConfigValue(c, p.of("sync.store-text-as"), "", false),
+            getConfigValue(c, p.of("sync.key-columns"), List.<String>of(), false),
+            Planner.EmptyText.valueOf(getConfigValue(c, p.of("sync.on-empty-text"), "delete", false).trim().toUpperCase()),
+            getConfigValue(c, emb + ".type", "bedrock", false).trim().toLowerCase(),
+            getConfigValue(c, emb + ".model", "amazon.titan-embed-text-v2:0", false),
+            getConfigValue(c, emb + ".dimensions", 0, true),
+            getConfigValue(c, emb + ".url", "", false),
+            getConfigValue(c, emb + ".api-key-env", "", false),
+            getConfigValue(c, emb + ".batch-size", 32, false),
+            getConfigValue(c, emb + ".concurrency", 4, false),
+            getConfigValue(c, emb + ".requests-per-minute", 0, false),
+            getConfigValue(c, emb + ".normalize", true, false),
+            getConfigValue(c, emb + ".document-prefix", "", false),
+            getConfigValue(c, emb + ".query-prefix", "", false),
+            getConfigValue(c, emb + ".model-path", "", false),
+            getConfigValue(c, emb + ".model-revision", "main", false),
+            getConfigValue(c, emb + ".onnx-file", "", false),
+            getConfigValue(c, emb + ".max-tokens", 0, false),
+            getConfigValue(c, emb + ".threads", 0, false),
+            getConfigValue(c, p.of("sink.type"), "s3vectors", false).trim().toLowerCase(),
+            getConfigValue(c, p.of("sink.vector-bucket"), "", true),
+            getConfigValue(c, next ? NEXT + ".sink.vector-index" : "keyvector.sink.vector-index", "", true),
+            getConfigValue(c, p.of("sync.chunk-words"), 0, false),
+            getConfigValue(c, p.of("sync.chunk-overlap-words"), -1, false),
+            getConfigValue(c, p.of("sync.max-chunks"), 100, false),
             getConfigValue(c, "keyvector.rerank.model", "", false),
             getConfigValue(c, "keyvector.rerank.model-path", "", false),
             getConfigValue(c, "keyvector.rerank.model-revision", "main", false),
             getConfigValue(c, "keyvector.rerank.candidates", 50, false),
             getConfigValue(c, "keyvector.rerank.max-tokens", 0, false));
+    }
+
+    /** A key under {@code keyvector.next} when it is set there, otherwise the current one. */
+    private record Paths(Config c, String next) {
+        String of(String key) {
+            return next != null && present(c, next + "." + key) ? next + "." + key : "keyvector." + key;
+        }
+    }
+
+    /** Set in the file, or by a non-blank environment variable (a template may pass ""). */
+    static boolean present(Config c, String path) {
+        String env = System.getenv(KeyspacesConfig.convertToEnvVarName(path));
+        return c.hasPath(path) || (env != null && !env.isBlank());
+    }
+
+    /** A block set in the file, or by any non-blank environment variable under it. */
+    static boolean section(Config c, String path) {
+        if (c.hasPath(path)) {
+            return true;
+        }
+        String prefix = KeyspacesConfig.convertToEnvVarName(path) + "_";
+        return System.getenv().entrySet().stream()
+            .anyMatch(e -> e.getKey().startsWith(prefix) && !e.getValue().isBlank());
     }
 
     public Planner planner() {

@@ -40,21 +40,22 @@ final class Check {
                 return "primary key " + new KeyspacesRows(session, s.keyspace(), s.table()).primaryKeyColumns();
             }
         });
-        ok &= step("embedder", () -> {
-            try (Embedder e = Embedders.create(s)) {
-                int n = e.embedDocuments(java.util.List.of("Keyvector configuration check")).get(0).length;
-                return e.describe() + ", " + n + " dimensions";
-            }
+        ok &= target("", s);
+        Settings[] next = {null};
+        boolean nextRead = step("model migration (keyvector.next)", () -> {
+            next[0] = Settings.next(config.getConfig());
+            return next[0] == null ? "none under way"
+                : "also writing to " + next[0].vectorIndex() + " with " + next[0].embedderModel();
         });
-        ok &= step("vector index", () -> {
-            try (VectorSink sink = Sinks.create(s)) {
-                int d = sink.dimensions();
-                if (d != s.dimensions()) {
-                    throw new IllegalStateException(sink.describe() + " has " + d + " dimensions, embedder.dimensions is " + s.dimensions());
-                }
-                return sink.describe() + ", " + d + " dimensions";
-            }
-        });
+        ok &= nextRead;
+        if (nextRead && next[0] != null) {
+            Settings n = next[0];
+            ok &= step("next text and metadata settings", () -> {
+                n.planner();
+                return n.chunker() == null ? "one vector per row" : "chunks of " + n.chunkWords() + " words";
+            });
+            ok &= target("next ", n);
+        }
         if (s.reranks()) {
             ok &= step("reranker", () -> {
                 try (var r = Embedders.reranker(s)) {
@@ -67,6 +68,29 @@ final class Check {
             });
         }
         System.out.println(ok ? "\nAll checks passed." : "\nSome checks failed.");
+        return ok;
+    }
+
+    /** The embedder and the index of one target: the current one, or a migration's next. */
+    private static boolean target(String label, Settings s) {
+        boolean ok = step(label + "embedder", () -> {
+            try (Embedder e = Embedders.create(s)) {
+                int n = e.embedDocuments(java.util.List.of("Keyvector configuration check")).get(0).length;
+                if (n != s.dimensions()) {
+                    throw new IllegalStateException(e.describe() + " returned " + n + " dimensions, dimensions is set to " + s.dimensions());
+                }
+                return e.describe() + ", " + n + " dimensions";
+            }
+        });
+        ok &= step(label + "vector index", () -> {
+            try (VectorSink sink = Sinks.create(s)) {
+                int d = sink.dimensions();
+                if (d != s.dimensions()) {
+                    throw new IllegalStateException(sink.describe() + " has " + d + " dimensions, the embedder's dimensions is " + s.dimensions());
+                }
+                return sink.describe() + ", " + d + " dimensions";
+            }
+        });
         return ok;
     }
 
