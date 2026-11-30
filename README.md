@@ -128,6 +128,7 @@ with the model in the same task when `Embedder` is `tei`. See [deploy/README.md]
 | `backfill [--skip-existing] [--limit N]` | Index the rows the table already had. Run it after `run` is up. |
 | `resync KEY...` | Re-read named rows from Keyspaces and fix their vectors (or delete them if the row is gone). |
 | `redrive [--queue-url U]` | Resync every row parked in the dead-letter queue. |
+| `verify [--sample N \| --all] [--vectors] [--fix]` | Compare the index with the table both ways and report missing, stale and orphaned vectors; exit 1 on drift. `--fix` repairs them. |
 | `query TEXT [--top-k N] [--filter JSON] [--no-rows] [--no-rerank]` | Semantic search; one JSON line per hit, with the current row. Reranked when `rerank.model` is set. |
 | `check` | Validate the configuration against AWS without writing anything. |
 | `fetch-model REPO [--revision R] [--reranker]` | Download a model for `embedder.type = "local"` (or a `rerank.model`) into the cache (used to bake it into an image). |
@@ -179,9 +180,7 @@ settings that matter:
 ## Roadmap
 
 - OpenSearch Service and DynamoDB (native vector search) as sinks
-- `keyvector verify`: sample the table and the index and report drift
 - Zero-downtime model migration (dual-write to a new index, then cut over)
-- CloudWatch metrics and alarms: lag, embedded/skipped/dead-lettered counts
 - Open-source Cassandra 5: Debezium's change topic in, a companion table with Cassandra's own vector index out
 - Hybrid keyword and vector search
 - Other sources with change streams: DynamoDB Streams
@@ -189,7 +188,7 @@ settings that matter:
 ## Project status
 
 Pre-release (0.1). The unit tests cover the sync rules, key encoding, the embedders and the
-retry and dead-letter behaviour, chunking and reranking (`mvn test`, 259 tests).
+retry and dead-letter behaviour, chunking and reranking verify, and the metrics (`mvn test`, 278 tests).
 
 **Tested end to end against live AWS on 2 November 2026** (Keyspaces CDC in us-east-1,
 S3 Vectors, Bedrock Titan V2 and a local TEI with all-MiniLM-L6-v2), with the kit in

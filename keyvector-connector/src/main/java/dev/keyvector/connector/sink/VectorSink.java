@@ -19,6 +19,14 @@ public interface VectorSink extends AutoCloseable {
     /** The stored metadata for these keys; a key with no vector is absent from the result. */
     Map<String, Map<String, Object>> metadata(List<String> keys) throws Exception;
 
+    /**
+     * Every key in the index, in the store's own order, until {@code consumer} returns false.
+     * Used by {@code keyvector verify}; a store that cannot list says so.
+     */
+    default void listKeys(java.util.function.Predicate<String> consumer) throws Exception {
+        throw new UnsupportedOperationException(describe() + " cannot list its keys");
+    }
+
     /** Nearest neighbours. {@code filter} is the store's own filter syntax, or null. */
     List<Hit> query(float[] vector, int topK, Map<String, Object> filter) throws Exception;
 

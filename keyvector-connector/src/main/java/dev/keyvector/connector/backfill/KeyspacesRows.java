@@ -20,7 +20,7 @@ import com.datastax.oss.driver.api.core.metadata.schema.TableMetadata;
 import dev.keyvector.connector.model.Values;
 
 /** Reads a table's rows through CQL, in the same normal form the stream produces. */
-public final class KeyspacesRows {
+public final class KeyspacesRows implements TableRows {
 
     private final CqlSession session;
     private final String keyspace;
@@ -52,6 +52,7 @@ public final class KeyspacesRows {
      * Every row, page by page, until {@code rowConsumer} returns false. Paging is what keeps
      * memory flat on a table of any size.
      */
+    @Override
     public long scan(int pageSize, Predicate<Map<String, Object>> rowConsumer) {
         SimpleStatement select = SimpleStatement.newInstance("SELECT * FROM " + from())
             .setPageSize(pageSize)
@@ -68,6 +69,7 @@ public final class KeyspacesRows {
     }
 
     /** The current row for a decoded vector key, or null if it no longer exists. */
+    @Override
     public Map<String, Object> fetch(Map<String, String> key) {
         PreparedStatement statement = byKey();
         Object[] values = new Object[primaryKey.size()];
@@ -97,6 +99,7 @@ public final class KeyspacesRows {
         return byKey;
     }
 
+    @Override
     public Map<String, Object> keyOf(Map<String, Object> row) {
         Map<String, Object> out = new LinkedHashMap<>();
         for (ColumnMetadata c : primaryKey) {

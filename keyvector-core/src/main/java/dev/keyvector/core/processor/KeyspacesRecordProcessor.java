@@ -10,7 +10,10 @@ import software.amazon.kinesis.lifecycle.events.ShutdownRequestedInput;
 import software.amazon.kinesis.processor.RecordProcessorCheckpointer;
 import dev.keyvector.core.connector.ITargetMapper;
 
+import java.time.Instant;
 import java.util.List;
+
+import dev.keyvector.core.metrics.SyncMetrics;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,9 +63,12 @@ public class KeyspacesRecordProcessor implements KeyspacesStreamsShardRecordProc
 
     /** @return true once the batch is applied or parked; false if the processor is stopping. */
     boolean apply(List<KeyspacesStreamsClientRecord> records) {
+        SyncMetrics metrics = SyncMetrics.get();
+        metrics.batchStarted(shardId, createdAt(records.get(0)));
         int attempt = 0;
         while (true) {
             if (stopping || Thread.currentThread().isInterrupted()) {
+                metrics.shardReleased(shardId);
                 logger.warn("Shard {}: stopping with an unapplied batch of {} records; it will be re-read", shardId, records.size());
                 return false;
             }
@@ -72,13 +78,18 @@ public class KeyspacesRecordProcessor implements KeyspacesStreamsShardRecordProc
                 if (attempt > 1) {
                     logger.info("Shard {}: batch applied on attempt {}", shardId, attempt);
                 }
+                metrics.batchFinished(shardId, createdAt(records.get(records.size() - 1)));
                 return true;
             } catch (Exception e) {
                 logger.error("Shard {}: attempt {} to apply {} records failed: {}", shardId, attempt, records.size(), e.toString(), e);
+                metrics.add(SyncMetrics.FAILED_ATTEMPTS, 1);
                 if (attempt >= policy.maxAttempts() && deadLetterQueue != null) {
                     try {
+                        List<String> keys = targetMapper.deadLetterKeys(records);
                         deadLetterQueue.send(shardId, sequenceOf(records.get(0)), sequenceOf(records.get(records.size() - 1)),
-                            targetMapper.deadLetterKeys(records), e);
+                            keys, e);
+                        metrics.add(SyncMetrics.DEAD_LETTERED, keys.size());
+                        metrics.batchFinished(shardId, createdAt(records.get(records.size() - 1)));
                         logger.error("Shard {}: parked {} records in the dead-letter queue after {} attempts", shardId, records.size(), attempt);
                         return true;
                     } catch (Exception dlqError) {
@@ -90,6 +101,14 @@ public class KeyspacesRecordProcessor implements KeyspacesStreamsShardRecordProc
                 }
                 sleep(policy.delayAfter(attempt));
             }
+        }
+    }
+
+    private static Instant createdAt(KeyspacesStreamsClientRecord record) {
+        try {
+            return record.getRecord().createdAt();
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -123,6 +142,7 @@ public class KeyspacesRecordProcessor implements KeyspacesStreamsShardRecordProc
     @Override
     public void leaseLost(LeaseLostInput leaseLostInput) {
         stopping = true;
+        SyncMetrics.get().shardReleased(shardId);
         logger.warn("Lease lost for shard: {}", shardId);
     }
 

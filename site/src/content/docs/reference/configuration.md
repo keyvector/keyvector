@@ -47,5 +47,7 @@ container entirely this way.
 | `rerank.model-path` | | A directory holding the reranker's files; nothing is downloaded. |
 | `rerank.candidates` | `50` | Vector matches the reranker re-scores. |
 | `rerank.max-tokens` | the model's | Truncate each query and text pair to this many tokens. |
+| `metrics.enabled` | `true` | Publish counts and lag to CloudWatch once a minute while `run` is running. |
+| `metrics.namespace` | `Keyvector` | The CloudWatch namespace. The template's alarms expect the default. |
 | `processor.max-attempts` | `10` | After this many failures a batch goes to the dead-letter queue, if set. |
 | `processor.dead-letter-queue-url` | | SQS queue for batches that keep failing. Without one, the shard keeps retrying. |

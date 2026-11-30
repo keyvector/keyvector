@@ -91,6 +91,15 @@ class SyncEngineTest {
         }
 
         @Override
+        public void listKeys(java.util.function.Predicate<String> consumer) {
+            for (String k : new java.util.TreeSet<>(index.keySet())) {
+                if (!consumer.test(k)) {
+                    return;
+                }
+            }
+        }
+
+        @Override
         public List<Hit> query(float[] v, int topK, Map<String, Object> filter) {
             return List.of();
         }
