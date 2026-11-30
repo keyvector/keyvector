@@ -3,7 +3,7 @@ title: Status and testing
 description: What has been tested against live AWS, and what hasn't yet.
 ---
 
-**Pre-release, version 0.1.** 259 unit tests cover:
+**Pre-release, version 0.1.** 287 unit tests cover:
 - the sync rules
 - key encoding
 - the embedders
@@ -14,6 +14,9 @@ description: What has been tested against live AWS, and what hasn't yet.
 - the in-process reranker, whose scores are compared with Hugging Face TEI's
 - the in-process embedder, whose vectors are compared with Hugging Face TEI's for two models
   (all-MiniLM-L6-v2 and bge-small-en-v1.5) and must match exactly
+- `verify`'s five kinds of drift, and `--fix`
+- the metrics, including lag on a stuck batch
+- model migration: writing to both indexes, retries, counting once, and the `next` settings
 
 ## Tested end to end against live AWS (2 November 2026)
 
@@ -64,8 +67,30 @@ chunks `#0` to `#n-1`, with `n` equal to what an independent Python port of the 
 | Stop, change 5 rows, restart | Exactly those 5 applied; 942 vectors, as predicted |
 | Reranked queries | Each test query's target first, including one that only arrived through the stream; the target scored 3.4 where the next result scored −11 |
 
+## Verify, metrics and model migration against live AWS (30 November 2026)
+
+The same kit, with the in-process all-MiniLM as the starting model, `e2e/migrate.conf` adding a
+`next` block that moves to Bedrock Titan V2 in a second index, and `e2e/cutover.conf` for the
+cutover.
+
+| Step | Result |
+|---|---|
+| `keyvector verify --all` on a fresh backfill | Clean: 302 rows, 302 vector keys |
+| Four faults made by hand (a vector deleted, a genre changed, a stray `#3` chunk key, a vector for a row that doesn't exist) | Each found and named: 1 missing, 1 stale, 1 stray, 1 orphaned; exit 1 |
+| `verify --all --fix`, then `verify --all` | 3 rows re-embedded, the orphan and the stray deleted; then clean, exit 0 |
+| 61 live changes, read back from CloudWatch | `RowsEmbedded` 31, `RowsReused` 10, `RowsDeleted` 10, `RowsUnchanged` 10, nothing rejected, failed or dead-lettered; lag about 1 second |
+| `keyvector check` with a `next` block (all-MiniLM, 384 dimensions, to Bedrock Titan V2, 256) | All nine checks passed, both models and both indexes |
+| Restart with the `next` block, after 5 changes made while stopped | The 5 changes reached both indexes, each with its own model's vectors |
+| `backfill --next`, with 5 rows inserted while it ran | 315 rows embedded with Titan; the 5 new rows arrived through the stream |
+| `verify --next --all` and `verify --all` | Both clean: 320 rows, 320 vectors in each index |
+| `verify --next --vectors --sample 60` | Clean: Titan's fresh vectors matched the stored ones |
+| `query --next` | Each test query's target first, on both indexes |
+| Cutover (Titan as the main model, no `next`), then one insert | In `movies-titan`, not in `movies-minilm`; `verify --all` clean at 321 rows |
+
+Screenshots of this run are in [What's new](/project/whats-new/).
+
 ## Not yet tested live
 
-- The Fargate deployment template (`deploy/keyvector.yaml`)
+- The Fargate deployment template (`deploy/keyvector.yaml`), including its model migration parameters
 - The dead-letter queue and `redrive`
 - TTL expiry

@@ -64,7 +64,11 @@ The rules for the block:
   index only.
 - **`next.sink.vector-index` is required**, and must not be the index already in use.
 
-`keyvector check` validates both indexes. When `run` starts, it refuses a new index whose
+`keyvector check` validates both indexes:
+
+![Terminal output of keyvector check with a next block: nine checks pass, covering the stream, the table, the current all-MiniLM model and 384-dimension index, and the next Titan model and 256-dimension index](../../../assets/notes/live-test/check-migration.png)
+
+When `run` starts, it refuses a new index whose
 dimension doesn't match the new model, and logs `Model migration under way`.
 
 While the block is set:
@@ -138,6 +142,18 @@ Delete it when you no longer need a way back:
 aws s3vectors delete-index --vector-bucket-name my-vectors --index-name movies
 ```
 
+## Tested against live AWS
+
+On 30 November 2026, an index of 302 movies was moved from all-MiniLM (in process, 384
+dimensions) to Bedrock Titan V2 (256 dimensions) while changes kept arriving. Five rows changed
+while the connector was stopped, and five more were inserted during the backfill. Every one
+reached both indexes, each with its own model's vectors:
+
+![Terminal output: backfill --next embeds 315 rows; verify --next --all is clean at 320 rows; verify --next --vectors is clean; queries return the same top movie on the current and the new index](../../../assets/notes/live-test/migration.png)
+
+After cutover, a new row reached `movies-titan` only. The kit is `e2e/migrate.conf` and
+`e2e/cutover.conf`; the full results are on the [status page](/project/status/).
+
 ## With the CloudFormation stack
 
 The stack takes the migration as parameters. The new model must be of the same `Embedder` type;
@@ -168,6 +184,6 @@ aws cloudformation deploy --stack-name keyvector-movies --template-file deploy/k
     NextVectorIndexName=''
 ```
 
-Both index resources leave the stack at this point, and both indexes are kept
+This path through the template has been checked with cfn-lint but not yet deployed. Both index resources leave the stack at this point, and both indexes are kept
 (`DeletionPolicy: Retain`): the new one goes on being used, and the old one waits for you to
 delete it.

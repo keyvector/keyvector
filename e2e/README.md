@@ -9,7 +9,7 @@ it KCL's one-time 12-minute wait per connector. Everything it creates is deleted
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r e2e/requirements.txt   # boto3[crt] is needed for `aws login` credentials
 mvn -q -DskipTests package
-python3 e2e/make-configs.py <account-id>        # writes e2e/titan.conf, minilm.conf, local.conf and chunked.conf
+python3 e2e/make-configs.py <account-id>        # writes e2e/titan.conf, minilm.conf, local.conf, chunked.conf, migrate.conf and cutover.conf
 ```
 
 Create the stack with CDC **off** (`e2e/stack.yaml`, stack name `keyvector-e2e`), so rows can
@@ -30,6 +30,27 @@ aws cloudformation deploy --stack-name keyvector-e2e --template-file e2e/stack.y
 | 5 | stop `run`, `e2e.py mutate-offline`, start `run` | exactly 5 applied after restart; verify ok |
 | 6 | `keyvector query "astronauts stranded in space"` (and the other two anchors) | the anchor movie first |
 | 7 | (TEI) stop the TEI container, `e2e.py mutate-retry`, start it again | all 5 rows arrive; verify ok |
+
+Then, with `local.conf`, verify and the metrics:
+
+| # | Do | Pass |
+|---|---|---|
+| 8 | `keyvector verify --all` | clean, 302 rows and 302 keys |
+| 9 | by hand: delete one vector, change one's genre, add a `#3` key and a vector for a row that doesn't exist; `verify --all` | 1 missing, 1 stale, 1 stray, 1 orphaned; exit 1 |
+| 10 | `verify --all --fix`, then `verify --all` | clean, exit 0; `e2e.py verify` ok |
+| 11 | after step 4, CloudWatch `Keyvector` namespace, Sum over the minutes of the change | RowsEmbedded 31, RowsReused 10, RowsDeleted 10, RowsUnchanged 10, nothing failed |
+
+And model migration, from `local.conf` (all-MiniLM in `movies-minilm`) to Titan in `movies-titan`.
+`migrate.conf` and `cutover.conf` keep `local.conf`'s application name, so each restart resumes
+the same stream:
+
+| # | Do | Pass |
+|---|---|---|
+| 12 | `keyvector check --config e2e/migrate.conf` | 9 of 9 |
+| 13 | stop `run`, `e2e.py mutate-offline`, start `run` with `migrate.conf` | the 5 changes reach both indexes ("Next index: applied" in the log) |
+| 14 | `backfill --next`, with `e2e.py mutate-retry` while it runs | `verify --next --all` and `verify --all` both clean; `e2e.py verify movies-titan` ok |
+| 15 | `verify --next --vectors --sample 60`; `query --next` for the three anchors | clean; each anchor first |
+| 16 | stop `run`, start it with `cutover.conf`, insert one row | the row is in `movies-titan` only; `verify --all --config e2e/cutover.conf` clean |
 
 Indexes: `movies-minilm` (TEI, `all-MiniLM-L6-v2`, 384 dimensions) and `movies-titan` (Bedrock, 256).
 `local.conf` runs the same steps with the in-process embedder, writing to `movies-minilm` (same
