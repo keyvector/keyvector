@@ -53,6 +53,7 @@ public final class Main {
         "      --batch-size N          rows per embedding batch (default 100)",
         "      --limit N               stop after N rows",
         "      --skip-existing         leave rows that already have a vector (to resume a backfill)",
+        "      --next                  fill the index a model migration is moving to (keyvector.next)",
         "  resync KEY [KEY...]       Re-read these rows from Keyspaces and fix their vectors",
         "  redrive [--queue-url U]   Resync every row parked in the dead-letter queue",
         "  verify                    Compare the index with the table and report drift (exit 1 if any)",
@@ -60,17 +61,20 @@ public final class Main {
         "      --all                   check every row and every vector key",
         "      --vectors               also re-embed the sampled rows and compare with the stored vectors",
         "      --fix                   resync the rows found out of step, and delete stray keys",
+        "      --next                  check the index a model migration is moving to instead",
         "  query TEXT                Semantic search; prints one JSON line per hit",
         "      --top-k N               results (default 10, at most 100)",
         "      --filter JSON           S3 Vectors metadata filter, e.g. '{\"genre\":\"drama\"}'",
         "      --no-rows               return keys and metadata without reading Keyspaces",
         "      --no-rerank             rank by vector distance even when rerank.model is set",
+        "      --next                  search the index a model migration is moving to, with its model",
         "  check                     Validate the configuration against AWS without writing anything",
         "  fetch-model REPO          Download a Hugging Face model for embedder.type = local into the cache",
         "      --revision R            commit hash or branch (default main; pin a hash in production)",
         "      --reranker              the repo is a reranker (rerank.model), not an embedding model",
         "",
-        "The config file defaults to $APPLICATION_CONF_LOCATION, then ./keyvector.conf.");
+        "While keyvector.next is set (a model migration), run, resync and redrive write every change",
+        "to both indexes. The config file defaults to $APPLICATION_CONF_LOCATION, then ./keyvector.conf.");
 
     private Main() {
     }
@@ -98,13 +102,20 @@ public final class Main {
         }
         KeyspacesConfig config = new KeyspacesConfig(configPath);
         Settings settings = Settings.from(config.getConfig());
+        // check reads the next block itself, so a mistake there is reported as a failed check.
+        Settings next = "check".equals(args.command) ? null : Settings.next(config.getConfig());
+        if (args.has("next") && next == null) {
+            throw new IllegalArgumentException("--next needs a keyvector.next block naming the new model and index");
+        }
+        // The index a command reads and writes: --next picks the one a migration is moving to.
+        Settings target = args.has("next") ? next : settings;
 
         switch (args.command) {
             case "run":
                 run(config);
                 break;
             case "backfill":
-                withEngine(config, settings, (rows, engine, sink, embedder) -> {
+                withEngine(config, target, null, (rows, engine, sink, embedder) -> {
                     SyncEngine.Result r = new Backfill(rows, engine, sink).run(new Backfill.Options(
                         args.getInt("page-size", 500), args.getInt("batch-size", 100),
                         args.getLong("limit", 0), args.has("skip-existing")));
@@ -115,23 +126,23 @@ public final class Main {
                 if (args.positional.isEmpty()) {
                     throw new IllegalArgumentException("resync needs at least one key");
                 }
-                withEngine(config, settings, (rows, engine, sink, embedder) ->
+                withEngine(config, settings, next, (rows, engine, sink, embedder) ->
                     System.out.println(Json.write(summary(new Resync(rows, engine).keys(args.positional)))));
                 break;
             case "redrive":
-                withEngine(config, settings, (rows, engine, sink, embedder) -> {
+                withEngine(config, settings, next, (rows, engine, sink, embedder) -> {
                     String queue = args.get("queue-url", KeyspacesConfig.getConfigValue(config.getConfig(),
                         "keyvector.processor.dead-letter-queue-url", "", false));
                     System.out.println(Json.write(summary(new Redrive(new Resync(rows, engine), queue, settings.region()).drain())));
                 });
                 break;
             case "verify":
-                if (!verify(config, settings, args)) {
+                if (!verify(config, target, args)) {
                     System.exit(1);
                 }
                 break;
             case "query":
-                query(config, settings, args);
+                query(config, target, args);
                 break;
             case "check":
                 System.exit(Check.run(config, settings) ? 0 : 1);
@@ -147,12 +158,23 @@ public final class Main {
         void accept(KeyspacesRows rows, SyncEngine engine, VectorSink sink, Embedder embedder) throws Exception;
     }
 
-    private static void withEngine(KeyspacesConfig config, Settings settings, EngineTask task) throws Exception {
-        try (Embedder embedder = Embedders.create(settings); VectorSink sink = Sinks.create(settings)) {
+    /**
+     * Runs {@code task} against {@code settings}' index. With {@code alsoNext}, the engine also
+     * writes every change to that index (a model migration's); {@code sink} and {@code embedder}
+     * stay the first index's.
+     */
+    private static void withEngine(KeyspacesConfig config, Settings settings, Settings alsoNext, EngineTask task) throws Exception {
+        try (Embedder embedder = Embedders.create(settings); VectorSink sink = Sinks.create(settings);
+             Embedder nextEmbedder = alsoNext == null ? null : Embedders.create(alsoNext);
+             VectorSink nextSink = alsoNext == null ? null : Sinks.create(alsoNext)) {
             CqlSession session = config.getOrCreateCqlSession();
             try {
                 KeyspacesRows rows = new KeyspacesRows(session, settings.keyspace(), settings.table());
-                task.accept(rows, new SyncEngine(settings.planner(), embedder, sink, settings.chunker()), sink, embedder);
+                SyncEngine engine = new SyncEngine(settings.planner(), embedder, sink, settings.chunker());
+                if (alsoNext != null) {
+                    engine = engine.alsoWriting(new SyncEngine(alsoNext.planner(), nextEmbedder, nextSink, alsoNext.chunker()));
+                }
+                task.accept(rows, engine, sink, embedder);
             } finally {
                 session.close();
             }
@@ -163,7 +185,7 @@ public final class Main {
     private static boolean verify(KeyspacesConfig config, Settings settings, Args args) throws Exception {
         long sample = args.has("all") ? 0 : args.getLong("sample", 1000);
         boolean[] ok = {false};
-        withEngine(config, settings, (rows, engine, sink, embedder) -> {
+        withEngine(config, settings, null, (rows, engine, sink, embedder) -> {
             Verify verify = new Verify(rows, settings.planner(), settings.chunker(), sink,
                 args.has("vectors") ? embedder : null);
             Verify.Report report = verify.run(new Verify.Options(sample, sample, args.getInt("page-size", 500), args.has("vectors")));

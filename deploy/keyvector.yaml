@@ -13,6 +13,8 @@ Metadata:
         Parameters: [Embedder, EmbedderModel, ModelRevision, Dimensions, TeiImage, EmbedderUrl, ApiKeySecretArn]
       - Label: {default: Vector index}
         Parameters: [CreateVectorBucket, VectorBucketName, CreateVectorIndex, VectorIndexName, DistanceMetric]
+      - Label: {default: Model migration}
+        Parameters: [NextVectorIndexName, CreateNextVectorIndex, NextEmbedderModel, NextModelRevision, NextDimensions]
       - Label: {default: Runtime}
         Parameters: [Image, VpcId, SubnetIds, AssignPublicIp, DesiredCount, Cpu, Memory]
       - Label: {default: Alarms}
@@ -103,6 +105,32 @@ Parameters:
     Default: cosine
     AllowedValues: [cosine, euclidean]
 
+  NextVectorIndexName:
+    Type: String
+    Default: ''
+    AllowedPattern: '|[a-z0-9.-]{3,63}'
+    Description: >-
+      Model migration - the new index, in the same bucket. While set, every change is written to
+      both indexes. Empty means no migration. See https://keyvector.dev/guides/model-migration/
+  CreateNextVectorIndex:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+  NextEmbedderModel:
+    Type: String
+    Default: ''
+    Description: Model migration - the new model, of the same Embedder type.
+  NextModelRevision:
+    Type: String
+    Default: main
+    Description: Model migration, local only - the new model's revision. Pin a commit hash.
+  NextDimensions:
+    Type: Number
+    Default: 384
+    MinValue: 1
+    MaxValue: 4096
+    Description: Model migration - the new model's output size, and the new index's.
+
   Image:
     Type: String
     Description: The Keyvector image URI, e.g. 123456789012.dkr.ecr.us-east-1.amazonaws.com/keyvector:0.1.0
@@ -142,6 +170,19 @@ Parameters:
     MinValue: 60
     Description: Alarm when the oldest unapplied change is older than this many seconds for five minutes running.
 
+Rules:
+  MigrationNamesAModel:
+    RuleCondition: !Not [!Equals [!Ref NextVectorIndexName, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref NextEmbedderModel, '']]
+        AssertDescription: A model migration needs NextEmbedderModel.
+      - Assert: !Not [!Equals [!Ref NextVectorIndexName, !Ref VectorIndexName]]
+        AssertDescription: NextVectorIndexName must be a new index, not the one in use.
+      - Assert: !Not [!Equals [!Ref Embedder, tei]]
+        AssertDescription: >-
+          The TEI sidecar serves one model. Migrate with a config file and a second TEI server, or
+          move to Embedder=local first.
+
 Conditions:
   UseTei: !Equals [!Ref Embedder, tei]
   UseBedrock: !Equals [!Ref Embedder, bedrock]
@@ -150,6 +191,9 @@ Conditions:
   MakeIndex: !Equals [!Ref CreateVectorIndex, 'true']
   HasTextKey: !Not [!Equals [!Ref StoreTextAs, '']]
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
+  Migrating: !Not [!Equals [!Ref NextVectorIndexName, '']]
+  MakeNextIndex: !And [!Condition Migrating, !Equals [!Ref CreateNextVectorIndex, 'true']]
+  MigratingOnBedrock: !And [!Condition Migrating, !Condition UseBedrock]
 
 Resources:
   VectorBucket:
@@ -173,6 +217,28 @@ Resources:
       IndexName: !Ref VectorIndexName
       DataType: float32
       Dimension: !Ref Dimensions
+      DistanceMetric: !Ref DistanceMetric
+      MetadataConfiguration: !If
+        - HasTextKey
+        - NonFilterableMetadataKeys: [!Ref StoreTextAs]
+        - !Ref AWS::NoValue
+
+  # A migration's new index. Retained like the first, so that at cutover (VectorIndexName set to
+  # this one with CreateVectorIndex=false, NextVectorIndexName cleared) both indexes outlive
+  # their resources and nothing is created under a name that is already taken.
+  NextVectorIndex:
+    Type: AWS::S3Vectors::Index
+    Condition: MakeNextIndex
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VectorBucketArn: !If
+        - MakeBucket
+        - !GetAtt VectorBucket.VectorBucketArn
+        - !Sub arn:${AWS::Partition}:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/${VectorBucketName}
+      IndexName: !Ref NextVectorIndexName
+      DataType: float32
+      Dimension: !Ref NextDimensions
       DistanceMetric: !Ref DistanceMetric
       MetadataConfiguration: !If
         - HasTextKey
@@ -271,7 +337,12 @@ Resources:
               - Sid: VectorIndex
                 Effect: Allow
                 Action: [s3vectors:PutVectors, s3vectors:DeleteVectors, s3vectors:GetVectors, s3vectors:QueryVectors, s3vectors:GetIndex, s3vectors:ListVectors]
-                Resource: !Sub arn:${AWS::Partition}:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/${VectorBucketName}/index/${VectorIndexName}
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/${VectorBucketName}/index/${VectorIndexName}
+                  - !If
+                    - Migrating
+                    - !Sub arn:${AWS::Partition}:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/${VectorBucketName}/index/${NextVectorIndexName}
+                    - !Ref AWS::NoValue
               - Sid: DeadLetters
                 Effect: Allow
                 Action: [sqs:SendMessage, sqs:ReceiveMessage, sqs:DeleteMessage]
@@ -285,7 +356,12 @@ Resources:
                 - Sid: Embeddings
                   Effect: Allow
                   Action: bedrock:InvokeModel
-                  Resource: !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${EmbedderModel}
+                  Resource:
+                    - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${EmbedderModel}
+                    - !If
+                      - MigratingOnBedrock
+                      - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${NextEmbedderModel}
+                      - !Ref AWS::NoValue
                 - !Ref AWS::NoValue
 
   TaskDefinition:
@@ -333,6 +409,17 @@ Resources:
             - {Name: SINK_VECTOR_BUCKET, Value: !Ref VectorBucketName}
             - {Name: SINK_VECTOR_INDEX, Value: !Ref VectorIndexName}
             - {Name: PROCESSOR_DEAD_LETTER_QUEUE_URL, Value: !Ref DeadLetterQueue}
+            # Model migration (keyvector.next): absent unless NextVectorIndexName is set.
+            - !If [Migrating, {Name: NEXT_SINK_VECTOR_INDEX, Value: !Ref NextVectorIndexName}, !Ref AWS::NoValue]
+            - !If [Migrating, {Name: NEXT_EMBEDDER_TYPE, Value: !Ref Embedder}, !Ref AWS::NoValue]
+            - !If [Migrating, {Name: NEXT_EMBEDDER_MODEL, Value: !Ref NextEmbedderModel}, !Ref AWS::NoValue]
+            - !If [Migrating, {Name: NEXT_EMBEDDER_MODEL_REVISION, Value: !Ref NextModelRevision}, !Ref AWS::NoValue]
+            - !If [Migrating, {Name: NEXT_EMBEDDER_DIMENSIONS, Value: !Ref NextDimensions}, !Ref AWS::NoValue]
+            - !If [Migrating, {Name: NEXT_EMBEDDER_URL, Value: !Ref EmbedderUrl}, !Ref AWS::NoValue]
+            - !If
+              - Migrating
+              - {Name: NEXT_EMBEDDER_API_KEY_ENV, Value: !If [UseApiKey, EMBEDDER_API_KEY, '']}
+              - !Ref AWS::NoValue
           Secrets: !If
             - UseApiKey
             - - {Name: EMBEDDER_API_KEY, ValueFrom: !Ref ApiKeySecretArn}

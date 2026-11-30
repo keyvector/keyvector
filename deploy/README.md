@@ -59,6 +59,15 @@ aws ecs run-task --cluster keyvector-movies --launch-type FARGATE \
 Use `["verify"]` to check the index against the table (the task exits 1 on drift), `["redrive"]`
 to drain the dead-letter queue and `["check"]` to validate the setup.
 
+## Changing the model
+
+Set `NextVectorIndexName`, `NextEmbedderModel`, `NextModelRevision` and `NextDimensions`: the
+stack creates the new index and the service writes every change to both. Fill it with
+`["backfill","--next"]`, check it with `["verify","--next","--all","--fix"]`, switch your queries,
+then cut over by moving the new values into `VectorIndexName` (with `CreateVectorIndex=false`),
+`EmbedderModel`, `ModelRevision` and `Dimensions` and clearing `NextVectorIndexName`. Step by step:
+[Change the model without downtime](https://keyvector.dev/guides/model-migration/).
+
 ## What the IAM role can do
 
 - `cassandra:GetStream`, `GetShardIterator`, `GetRecords` on this table's stream, and
@@ -68,6 +77,7 @@ to drain the dead-letter queue and `["check"]` to validate the setup.
 - `s3vectors:PutVectors`, `DeleteVectors`, `GetVectors`, `QueryVectors`, `GetIndex`, `ListVectors` on this index
 - SQS on this stack's dead-letter queue; `cloudwatch:PutMetricData`
 - `bedrock:InvokeModel` on the chosen model, only when `Embedder=bedrock`
+- during a model migration (`NextVectorIndexName` set), the same on the new index and, on Bedrock, the new model
 
 ## Sizing
 

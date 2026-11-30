@@ -75,8 +75,6 @@ Some models expect the document and the query to be marked: E5 wants `passage: `
 
 ## Changing models
 
-Vectors from two models can't be compared. To change models:
-1. create a new index;
-2. run a second deployment that writes to it;
-3. backfill;
-4. switch your queries over.
+Vectors from two models can't be compared, so a new model needs a new index. Keyvector writes
+every change to both while the new one is filled and verified, and the old one serves queries
+until you cut over: see [Change the model without downtime](/guides/model-migration/).

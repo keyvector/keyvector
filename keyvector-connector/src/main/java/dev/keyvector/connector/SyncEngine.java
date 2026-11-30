@@ -46,6 +46,10 @@ public final class SyncEngine {
     private final Embedder embedder;
     private final VectorSink sink;
     private final Chunker chunker;
+    /** The index a model migration is moving to, written after this one; null when none. */
+    private final SyncEngine next;
+    /** False for a migration's target, so the published counts describe the index in use. */
+    private final boolean counted;
 
     public SyncEngine(Planner planner, Embedder embedder, VectorSink sink) {
         this(planner, embedder, sink, null);
@@ -53,10 +57,36 @@ public final class SyncEngine {
 
     /** @param chunker null to store one vector per row */
     public SyncEngine(Planner planner, Embedder embedder, VectorSink sink, Chunker chunker) {
+        this(planner, embedder, sink, chunker, null, true);
+    }
+
+    private SyncEngine(Planner planner, Embedder embedder, VectorSink sink, Chunker chunker, SyncEngine next, boolean counted) {
         this.planner = planner;
         this.embedder = embedder;
         this.sink = sink;
         this.chunker = chunker;
+        this.next = next;
+        this.counted = counted;
+    }
+
+    /**
+     * This engine, also writing every change to {@code next}: the new index of a model
+     * migration. A batch is done only when both indexes have it, so the new one never misses a
+     * change made while it is being filled, and a failure in either retries the whole batch
+     * (every write is idempotent, so repeating the half that succeeded is harmless). This index
+     * is written first, so the one serving queries is never behind the one being built.
+     */
+    public SyncEngine alsoWriting(SyncEngine next) {
+        if (this.next != null || next.next != null) {
+            throw new IllegalStateException("a migration has exactly one next index");
+        }
+        return new SyncEngine(planner, embedder, sink, chunker,
+            new SyncEngine(next.planner, next.embedder, next.sink, next.chunker, null, false), counted);
+    }
+
+    /** True while a model migration is also writing to a next index. */
+    public boolean migrating() {
+        return next != null;
     }
 
     /** The vector key whose presence means a row is indexed: the row key, or its chunk 0. */
@@ -75,7 +105,19 @@ public final class SyncEngine {
         }
     }
 
+    /** Applies the changes to this index and then, while migrating, to the next one; returns this index's result. */
     public Result apply(List<Change> changes) throws Exception {
+        Result r = applyHere(changes);
+        if (next != null && !changes.isEmpty()) {
+            Result n = next.applyHere(changes);
+            logger.info("Next index: {} embedded, {} reused, {} deleted", n.embedded(), n.reused(), n.deleted());
+        }
+        // After both, so a batch retried because the next index failed is not counted twice.
+        count(r);
+        return r;
+    }
+
+    private Result applyHere(List<Change> changes) throws Exception {
         if (changes.isEmpty()) {
             return Result.empty();
         }
@@ -133,7 +175,6 @@ public final class SyncEngine {
         Result r = new Result(toEmbed.size(), reused, toDelete.size(), plan.unchanged(), plan.rejected());
         logger.info("Applied {} changes: {} embedded, {} reused, {} deleted, {} unchanged, {} rejected",
             changes.size(), r.embedded(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
-        count(r);
         return r;
     }
 
@@ -207,12 +248,14 @@ public final class SyncEngine {
         Result r = new Result(embeddedRows, reusedRows, deletedRows, plan.unchanged(), plan.rejected());
         logger.info("Applied {} changes: {} embedded ({} chunks), {} reused, {} deleted, {} unchanged, {} rejected",
             changeCount, r.embedded(), toEmbed.size(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
-        count(r);
         return r;
     }
 
-    /** Counted only once the batch is written, so a failed attempt counts nothing. */
-    private static void count(Result r) {
+    /** Counted only once the batch is written everywhere, so a failed attempt counts nothing. */
+    private void count(Result r) {
+        if (!counted) {
+            return;
+        }
         SyncMetrics m = SyncMetrics.get();
         m.add(SyncMetrics.EMBEDDED, r.embedded());
         m.add(SyncMetrics.REUSED, r.reused());

@@ -49,5 +49,8 @@ container entirely this way.
 | `rerank.max-tokens` | the model's | Truncate each query and text pair to this many tokens. |
 | `metrics.enabled` | `true` | Publish counts and lag to CloudWatch once a minute while `run` is running. |
 | `metrics.namespace` | `Keyvector` | The CloudWatch namespace. The template's alarms expect the default. |
+| `next.embedder` | the current `embedder` | A model migration's new model. Replaces `embedder` whole when given; keys are never mixed. See [Change the model without downtime](/guides/model-migration/). |
+| `next.sink.vector-index` | | The new index a migration writes to alongside the current one. Required when `next` is set, and must not be the current index. |
+| `next.sink.*`, `next.sync.*` | the current values | Override single sink or sync keys for the new index, e.g. `next.sync.chunk-words` to re-chunk. |
 | `processor.max-attempts` | `10` | After this many failures a batch goes to the dead-letter queue, if set. |
 | `processor.dead-letter-queue-url` | | SQS queue for batches that keep failing. Without one, the shard keeps retrying. |

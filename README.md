@@ -85,6 +85,10 @@ roadmap).
   vector each, and removes a row's stale chunks when its text shrinks. `rerank.model` re-scores
   query results with a cross-encoder, in process, matching Hugging Face TEI's scores. See
   [Long text and reranking](https://keyvector.dev/guides/long-text/).
+- **Change the model without downtime.** Name a new model and index in a `next` block and every
+  change is written to both while `backfill --next` fills the new one and `verify --next` checks
+  it; the old index serves queries until you cut over. See
+  [Change the model](https://keyvector.dev/guides/model-migration/).
 - **Least-privilege by construction.** The CloudFormation template grants read on one table
   and its stream, the connector's own lease tables, one vector index and one queue.
 
@@ -129,6 +133,7 @@ with the model in the same task when `Embedder` is `tei`. See [deploy/README.md]
 | `resync KEY...` | Re-read named rows from Keyspaces and fix their vectors (or delete them if the row is gone). |
 | `redrive [--queue-url U]` | Resync every row parked in the dead-letter queue. |
 | `verify [--sample N \| --all] [--vectors] [--fix]` | Compare the index with the table both ways and report missing, stale and orphaned vectors; exit 1 on drift. `--fix` repairs them. |
+| `backfill --next`, `verify --next`, `query --next` | The same, on a model migration's new index. While `next` is set, `run`, `resync` and `redrive` write to both indexes. |
 | `query TEXT [--top-k N] [--filter JSON] [--no-rows] [--no-rerank]` | Semantic search; one JSON line per hit, with the current row. Reranked when `rerank.model` is set. |
 | `check` | Validate the configuration against AWS without writing anything. |
 | `fetch-model REPO [--revision R] [--reranker]` | Download a model for `embedder.type = "local"` (or a `rerank.model`) into the cache (used to bake it into an image). |
@@ -180,7 +185,6 @@ settings that matter:
 ## Roadmap
 
 - OpenSearch Service and DynamoDB (native vector search) as sinks
-- Zero-downtime model migration (dual-write to a new index, then cut over)
 - Open-source Cassandra 5: Debezium's change topic in, a companion table with Cassandra's own vector index out
 - Hybrid keyword and vector search
 - Other sources with change streams: DynamoDB Streams
@@ -188,7 +192,7 @@ settings that matter:
 ## Project status
 
 Pre-release (0.1). The unit tests cover the sync rules, key encoding, the embedders and the
-retry and dead-letter behaviour, chunking and reranking verify, and the metrics (`mvn test`, 278 tests).
+retry and dead-letter behaviour, chunking, reranking, verify, the metrics and model migration (`mvn test`, 287 tests).
 
 **Tested end to end against live AWS on 2 November 2026** (Keyspaces CDC in us-east-1,
 S3 Vectors, Bedrock Titan V2 and a local TEI with all-MiniLM-L6-v2), with the kit in

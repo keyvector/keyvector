@@ -33,13 +33,19 @@ public class KeyvectorTargetMapper extends AbstractTargetMapper {
     private static final Logger logger = LoggerFactory.getLogger(KeyvectorTargetMapper.class);
 
     private final Settings settings;
+    /** The index a model migration is moving to; null when none is under way. */
+    private final Settings next;
     private volatile SyncEngine engine;
 
     public KeyvectorTargetMapper(Config config) {
         super(config);
         this.settings = Settings.from(config);
+        this.next = Settings.next(config);
         // Fail at startup, not on the first record, if the text or metadata settings are wrong.
         settings.planner();
+        if (next != null) {
+            next.planner();
+        }
     }
 
     @Override
@@ -49,21 +55,32 @@ public class KeyvectorTargetMapper extends AbstractTargetMapper {
             return;
         }
         checkStream();
-        Embedder embedder = Embedders.create(settings);
-        VectorSink sink = Sinks.create(settings);
+        SyncEngine current = engineFor(settings);
+        logger.info("Keyvector syncing {}.{}", settings.keyspace(), settings.table());
+        if (next != null) {
+            current = current.alsoWriting(engineFor(next));
+            logger.info("Model migration under way: every change is also written to {} with {}",
+                next.vectorIndex(), next.embedderModel());
+        }
+        engine = current;
+    }
+
+    private static SyncEngine engineFor(Settings s) {
+        Embedder embedder = Embedders.create(s);
+        VectorSink sink = Sinks.create(s);
         try {
             int indexDimensions = sink.dimensions();
-            if (indexDimensions != settings.dimensions()) {
+            if (indexDimensions != s.dimensions()) {
                 throw new IllegalStateException(sink.describe() + " has " + indexDimensions
-                    + " dimensions but embedder.dimensions is " + settings.dimensions());
+                    + " dimensions but the embedder's dimensions is " + s.dimensions());
             }
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
-            logger.warn("Could not read the vector index's dimensions ({}); continuing", e.toString());
+            logger.warn("Could not read {}'s dimensions ({}); continuing", sink.describe(), e.toString());
         }
-        logger.info("Keyvector syncing {}.{} with {} into {}", settings.keyspace(), settings.table(), embedder.describe(), sink.describe());
-        engine = new SyncEngine(settings.planner(), embedder, sink, settings.chunker());
+        logger.info("{} into {}", embedder.describe(), sink.describe());
+        return new SyncEngine(s.planner(), embedder, sink, s.chunker());
     }
 
     private void checkStream() {
