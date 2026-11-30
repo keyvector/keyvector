@@ -28,6 +28,7 @@ query's target first:
 
 ![Terminal output: backfill --next embeds 315 rows; verify --next --all is clean at 320 rows; verify --next --vectors is clean; queries return the same top movie on the current and the new index](../../../assets/notes/live-test/migration.png)
 
+[Changing the embedding model on a live index →](/notes/changing-the-model-on-a-live-index/) ·
 [Change the model without downtime →](/guides/model-migration/) ·
 [Monitoring and verify →](/guides/monitoring/) ·
 [Full results →](/project/status/)
