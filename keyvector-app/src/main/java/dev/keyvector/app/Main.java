@@ -19,6 +19,7 @@ import dev.keyvector.connector.backfill.Backfill;
 import dev.keyvector.connector.backfill.KeyspacesRows;
 import dev.keyvector.connector.backfill.Redrive;
 import dev.keyvector.connector.backfill.Resync;
+import dev.keyvector.connector.backfill.Verify;
 import dev.keyvector.connector.embed.Embedder;
 import dev.keyvector.connector.embed.Embedders;
 import dev.keyvector.connector.embed.local.LocalEmbedder;
@@ -31,6 +32,8 @@ import dev.keyvector.connector.sink.Sinks;
 import dev.keyvector.connector.sink.VectorSink;
 import dev.keyvector.core.config.KeyspacesConfig;
 import dev.keyvector.core.helpers.AWSHelpers;
+import dev.keyvector.core.metrics.CloudWatchPublisher;
+import dev.keyvector.core.metrics.SyncMetrics;
 import dev.keyvector.core.scheduler.KCLScheduler;
 import software.amazon.kinesis.coordinator.Scheduler;
 
@@ -52,6 +55,11 @@ public final class Main {
         "      --skip-existing         leave rows that already have a vector (to resume a backfill)",
         "  resync KEY [KEY...]       Re-read these rows from Keyspaces and fix their vectors",
         "  redrive [--queue-url U]   Resync every row parked in the dead-letter queue",
+        "  verify                    Compare the index with the table and report drift (exit 1 if any)",
+        "      --sample N              rows to check, and vector keys to trace back (default 1000)",
+        "      --all                   check every row and every vector key",
+        "      --vectors               also re-embed the sampled rows and compare with the stored vectors",
+        "      --fix                   resync the rows found out of step, and delete stray keys",
         "  query TEXT                Semantic search; prints one JSON line per hit",
         "      --top-k N               results (default 10, at most 100)",
         "      --filter JSON           S3 Vectors metadata filter, e.g. '{\"genre\":\"drama\"}'",
@@ -117,6 +125,11 @@ public final class Main {
                     System.out.println(Json.write(summary(new Redrive(new Resync(rows, engine), queue, settings.region()).drain())));
                 });
                 break;
+            case "verify":
+                if (!verify(config, settings, args)) {
+                    System.exit(1);
+                }
+                break;
             case "query":
                 query(config, settings, args);
                 break;
@@ -143,6 +156,61 @@ public final class Main {
             } finally {
                 session.close();
             }
+        }
+    }
+
+    /** @return true when the index matched, or every difference was fixed */
+    private static boolean verify(KeyspacesConfig config, Settings settings, Args args) throws Exception {
+        long sample = args.has("all") ? 0 : args.getLong("sample", 1000);
+        boolean[] ok = {false};
+        withEngine(config, settings, (rows, engine, sink, embedder) -> {
+            Verify verify = new Verify(rows, settings.planner(), settings.chunker(), sink,
+                args.has("vectors") ? embedder : null);
+            Verify.Report report = verify.run(new Verify.Options(sample, sample, args.getInt("page-size", 500), args.has("vectors")));
+            Map<String, Object> out = verifySummary(report);
+            if (args.has("fix") && !report.clean()) {
+                Verify.Fixed fixed = verify.fix(report, new Resync(rows, engine));
+                Map<String, Object> f = summary(fixed.resynced());
+                f.put("strays_deleted", fixed.straysDeleted());
+                out.put("fixed", f);
+                ok[0] = true;
+            } else {
+                ok[0] = report.clean();
+            }
+            System.out.println(Json.write(out));
+        });
+        return ok[0];
+    }
+
+    static final int EXAMPLES = 20;
+
+    static Map<String, Object> verifySummary(Verify.Report r) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("clean", r.clean());
+        out.put("rows_checked", r.rowsChecked);
+        out.put("keys_checked", r.keysChecked);
+        out.put("rows_skipped", r.rowsSkipped);
+        out.put("missing", r.missing.size());
+        out.put("stale", r.stale.size());
+        out.put("orphaned", r.orphaned.size());
+        out.put("strays", r.strays.size());
+        out.put("unreadable", r.unreadable.size());
+        out.put("text_compared", r.textCompared);
+        Map<String, Object> examples = new LinkedHashMap<>();
+        putExamples(examples, "missing", r.missing);
+        putExamples(examples, "stale", r.stale);
+        putExamples(examples, "orphaned", r.orphaned);
+        putExamples(examples, "strays", r.strays);
+        putExamples(examples, "unreadable", r.unreadable);
+        if (!examples.isEmpty()) {
+            out.put("examples", examples);
+        }
+        return out;
+    }
+
+    private static void putExamples(Map<String, Object> out, String name, java.util.Collection<String> keys) {
+        if (!keys.isEmpty()) {
+            out.put(name, keys.stream().limit(EXAMPLES).toList());
         }
     }
 
@@ -202,6 +270,7 @@ public final class Main {
         String workerId = AWSHelpers.createWorkerIdFromSTS();
         Scheduler scheduler = kcl.createScheduler(workerId);
         logger.info("Starting Keyvector worker {} for {}.{}", workerId, config.getKeyspaceName(), config.getTableName());
+        CloudWatchPublisher metrics = startMetrics(config);
         CompletableFuture<Void> running = CompletableFuture.runAsync(scheduler::run);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             // Ask KCL to stop and checkpoint; processors mid-retry stop without checkpointing.
@@ -216,6 +285,9 @@ public final class Main {
                     SHUTDOWN_TIMEOUT_SECONDS, e.toString());
                 scheduler.shutdown();
             }
+            if (metrics != null) {
+                metrics.close();
+            }
         }));
         try {
             HealthServer.start();
@@ -224,6 +296,24 @@ public final class Main {
             logger.error("Health endpoint did not start ({}); the worker keeps running", e.toString());
         }
         running.join();
+    }
+
+    /** Null when metrics are switched off or the publisher cannot start; the worker runs either way. */
+    private static CloudWatchPublisher startMetrics(KeyspacesConfig config) {
+        if (!config.getConfigValue("keyvector.metrics.enabled", true, false)) {
+            logger.info("Metrics are switched off (metrics.enabled = false)");
+            return null;
+        }
+        try {
+            CloudWatchPublisher p = new CloudWatchPublisher(SyncMetrics.get(),
+                config.getConfigValue("keyvector.metrics.namespace", "Keyvector", false),
+                config.getKeyspaceName(), config.getTableName(), config.getRegion());
+            p.start(60);
+            return p;
+        } catch (Exception e) {
+            logger.error("Metrics did not start ({}); the worker keeps running", e.toString());
+            return null;
+        }
     }
 
     /** --name value, --flag, and positional arguments. */
@@ -256,7 +346,7 @@ public final class Main {
         }
 
         private static boolean takesValue(String name) {
-            return List.of("config", "page-size", "batch-size", "limit", "queue-url", "top-k", "filter", "revision", "onnx-file").contains(name);
+            return List.of("config", "page-size", "batch-size", "limit", "queue-url", "top-k", "filter", "revision", "onnx-file", "sample").contains(name);
         }
 
         boolean has(String name) {

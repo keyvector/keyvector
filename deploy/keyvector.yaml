@@ -15,6 +15,8 @@ Metadata:
         Parameters: [CreateVectorBucket, VectorBucketName, CreateVectorIndex, VectorIndexName, DistanceMetric]
       - Label: {default: Runtime}
         Parameters: [Image, VpcId, SubnetIds, AssignPublicIp, DesiredCount, Cpu, Memory]
+      - Label: {default: Alarms}
+        Parameters: [AlarmEmail, LagAlarmSeconds]
 
 Parameters:
   KeyspaceName:
@@ -128,6 +130,17 @@ Parameters:
     Type: Number
     Default: 4096
     Description: MiB. With tei, leave room for the model.
+  AlarmEmail:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional. An address to email when an alarm fires (confirm the subscription email SNS
+      sends). Empty creates the alarms with no one to tell.
+  LagAlarmSeconds:
+    Type: Number
+    Default: 900
+    MinValue: 60
+    Description: Alarm when the oldest unapplied change is older than this many seconds for five minutes running.
 
 Conditions:
   UseTei: !Equals [!Ref Embedder, tei]
@@ -136,6 +149,7 @@ Conditions:
   MakeBucket: !Equals [!Ref CreateVectorBucket, 'true']
   MakeIndex: !Equals [!Ref CreateVectorIndex, 'true']
   HasTextKey: !Not [!Equals [!Ref StoreTextAs, '']]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, '']]
 
 Resources:
   VectorBucket:
@@ -256,7 +270,7 @@ Resources:
                   - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${AWS::StackName}-lease-table-*
               - Sid: VectorIndex
                 Effect: Allow
-                Action: [s3vectors:PutVectors, s3vectors:DeleteVectors, s3vectors:GetVectors, s3vectors:QueryVectors, s3vectors:GetIndex]
+                Action: [s3vectors:PutVectors, s3vectors:DeleteVectors, s3vectors:GetVectors, s3vectors:QueryVectors, s3vectors:GetIndex, s3vectors:ListVectors]
                 Resource: !Sub arn:${AWS::Partition}:s3vectors:${AWS::Region}:${AWS::AccountId}:bucket/${VectorBucketName}/index/${VectorIndexName}
               - Sid: DeadLetters
                 Effect: Allow
@@ -372,6 +386,53 @@ Resources:
         MaximumPercent: 200
         MinimumHealthyPercent: 100
         DeploymentCircuitBreaker: {Enable: true, Rollback: true}
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlarmEmail
+    Properties:
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlarmEmail
+
+  # Lag is the age of the oldest change not yet applied (see SyncMetrics). An idle table
+  # reports nothing, so missing data is fine; a stuck batch keeps reporting its age.
+  LagAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: !Sub Keyvector is more than ${LagAlarmSeconds} seconds behind ${KeyspaceName}.${TableName}
+      Namespace: Keyvector
+      MetricName: LagSeconds
+      Dimensions:
+        - {Name: Keyspace, Value: !Ref KeyspaceName}
+        - {Name: Table, Value: !Ref TableName}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 5
+      Threshold: !Ref LagAlarmSeconds
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+      OKActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: !Sub >-
+        Keyvector parked rows of ${KeyspaceName}.${TableName} in the dead-letter queue;
+        fix the cause, then run keyvector redrive
+      Namespace: Keyvector
+      MetricName: RowsDeadLettered
+      Dimensions:
+        - {Name: Keyspace, Value: !Ref KeyspaceName}
+        - {Name: Table, Value: !Ref TableName}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlarmEmail, [!Ref AlarmTopic], !Ref AWS::NoValue]
 
 Outputs:
   Cluster:

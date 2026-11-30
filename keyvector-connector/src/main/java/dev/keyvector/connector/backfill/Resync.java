@@ -17,10 +17,10 @@ import dev.keyvector.connector.model.RowKey;
  */
 public final class Resync {
 
-    private final KeyspacesRows rows;
+    private final TableRows rows;
     private final SyncEngine engine;
 
-    public Resync(KeyspacesRows rows, SyncEngine engine) {
+    public Resync(TableRows rows, SyncEngine engine) {
         this.rows = rows;
         this.engine = engine;
     }

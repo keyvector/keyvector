@@ -41,7 +41,11 @@ aws cloudformation deploy \
 The vector bucket and index are kept if the stack is deleted (`DeletionPolicy: Retain`).
 Pass `CreateVectorBucket=false` and/or `CreateVectorIndex=false` to use existing ones.
 
-## Backfill, redrive and query
+Two CloudWatch alarms come with the stack: lag over `LagAlarmSeconds` (default 900) for five
+minutes, and any rows parked in the dead-letter queue. Add `AlarmEmail=you@example.com` to be
+emailed when either fires. See [Monitoring and verify](https://keyvector.dev/guides/monitoring/).
+
+## Backfill, verify, redrive and query
 
 They run as one-off tasks from the same task definition:
 
@@ -52,7 +56,8 @@ aws ecs run-task --cluster keyvector-movies --launch-type FARGATE \
   --overrides '{"containerOverrides":[{"name":"keyvector","command":["backfill","--skip-existing"]}]}'
 ```
 
-Use `["redrive"]` to drain the dead-letter queue and `["check"]` to validate the setup.
+Use `["verify"]` to check the index against the table (the task exits 1 on drift), `["redrive"]`
+to drain the dead-letter queue and `["check"]` to validate the setup.
 
 ## What the IAM role can do
 
@@ -60,7 +65,7 @@ Use `["redrive"]` to drain the dead-letter queue and `["check"]` to validate the
   `ListStreams` to find it
 - `cassandra:Select` on this table and the `system*` keyspaces (the driver reads the schema)
 - DynamoDB on `<stack>-lease-table*` only (KCL's lease and coordination tables)
-- `s3vectors:PutVectors`, `DeleteVectors`, `GetVectors`, `QueryVectors`, `GetIndex` on this index
+- `s3vectors:PutVectors`, `DeleteVectors`, `GetVectors`, `QueryVectors`, `GetIndex`, `ListVectors` on this index
 - SQS on this stack's dead-letter queue; `cloudwatch:PutMetricData`
 - `bedrock:InvokeModel` on the chosen model, only when `Embedder=bedrock`
 

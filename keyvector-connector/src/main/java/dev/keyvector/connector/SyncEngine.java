@@ -17,6 +17,7 @@ import dev.keyvector.connector.model.Planner;
 import dev.keyvector.connector.model.RowKey;
 import dev.keyvector.connector.sink.VectorDoc;
 import dev.keyvector.connector.sink.VectorSink;
+import dev.keyvector.core.metrics.SyncMetrics;
 
 /**
  * Applies row changes to the vector index. Shared by the stream, the backfill and the
@@ -132,6 +133,7 @@ public final class SyncEngine {
         Result r = new Result(toEmbed.size(), reused, toDelete.size(), plan.unchanged(), plan.rejected());
         logger.info("Applied {} changes: {} embedded, {} reused, {} deleted, {} unchanged, {} rejected",
             changes.size(), r.embedded(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
+        count(r);
         return r;
     }
 
@@ -205,7 +207,18 @@ public final class SyncEngine {
         Result r = new Result(embeddedRows, reusedRows, deletedRows, plan.unchanged(), plan.rejected());
         logger.info("Applied {} changes: {} embedded ({} chunks), {} reused, {} deleted, {} unchanged, {} rejected",
             changeCount, r.embedded(), toEmbed.size(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
+        count(r);
         return r;
+    }
+
+    /** Counted only once the batch is written, so a failed attempt counts nothing. */
+    private static void count(Result r) {
+        SyncMetrics m = SyncMetrics.get();
+        m.add(SyncMetrics.EMBEDDED, r.embedded());
+        m.add(SyncMetrics.REUSED, r.reused());
+        m.add(SyncMetrics.DELETED, r.deleted());
+        m.add(SyncMetrics.UNCHANGED, r.unchanged());
+        m.add(SyncMetrics.REJECTED, r.rejected());
     }
 
     /** How many chunks each row has in the index now, from chunk 0's metadata; absent means none. */

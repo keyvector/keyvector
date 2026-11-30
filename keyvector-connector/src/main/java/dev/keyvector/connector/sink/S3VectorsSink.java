@@ -11,6 +11,9 @@ import software.amazon.awssdk.services.s3vectors.model.DeleteVectorsRequest;
 import software.amazon.awssdk.services.s3vectors.model.GetIndexRequest;
 import software.amazon.awssdk.services.s3vectors.model.GetOutputVector;
 import software.amazon.awssdk.services.s3vectors.model.GetVectorsRequest;
+import software.amazon.awssdk.services.s3vectors.model.ListOutputVector;
+import software.amazon.awssdk.services.s3vectors.model.ListVectorsRequest;
+import software.amazon.awssdk.services.s3vectors.model.ListVectorsResponse;
 import software.amazon.awssdk.services.s3vectors.model.PutInputVector;
 import software.amazon.awssdk.services.s3vectors.model.PutVectorsRequest;
 import software.amazon.awssdk.services.s3vectors.model.QueryOutputVector;
@@ -28,6 +31,7 @@ public final class S3VectorsSink implements VectorSink {
     static final int MAX_DELETE = 500;
     static final int MAX_GET = 100;
     static final int MAX_TOP_K = 100;
+    static final int MAX_LIST = 1000;
 
     private final String bucket;
     private final String index;
@@ -85,6 +89,26 @@ public final class S3VectorsSink implements VectorSink {
             }
         }
         return out;
+    }
+
+    @Override
+    public void listKeys(java.util.function.Predicate<String> consumer) {
+        String token = null;
+        do {
+            ListVectorsRequest.Builder b = ListVectorsRequest.builder()
+                .vectorBucketName(bucket).indexName(index).maxResults(MAX_LIST)
+                .returnData(false).returnMetadata(false);
+            if (token != null) {
+                b.nextToken(token);
+            }
+            ListVectorsResponse page = client.listVectors(b.build());
+            for (ListOutputVector v : page.vectors()) {
+                if (!consumer.test(v.key())) {
+                    return;
+                }
+            }
+            token = page.nextToken();
+        } while (token != null && !token.isEmpty());
     }
 
     @Override
