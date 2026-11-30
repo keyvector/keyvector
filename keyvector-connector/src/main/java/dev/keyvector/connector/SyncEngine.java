@@ -109,8 +109,7 @@ public final class SyncEngine {
     public Result apply(List<Change> changes) throws Exception {
         Result r = applyHere(changes);
         if (next != null && !changes.isEmpty()) {
-            Result n = next.applyHere(changes);
-            logger.info("Next index: {} embedded, {} reused, {} deleted", n.embedded(), n.reused(), n.deleted());
+            next.applyHere(changes);
         }
         // After both, so a batch retried because the next index failed is not counted twice.
         count(r);
@@ -173,8 +172,8 @@ public final class SyncEngine {
             sink.delete(toDelete);
         }
         Result r = new Result(toEmbed.size(), reused, toDelete.size(), plan.unchanged(), plan.rejected());
-        logger.info("Applied {} changes: {} embedded, {} reused, {} deleted, {} unchanged, {} rejected",
-            changes.size(), r.embedded(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
+        logger.info("{} {} changes: {} embedded, {} reused, {} deleted, {} unchanged, {} rejected",
+            applied(), changes.size(), r.embedded(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
         return r;
     }
 
@@ -246,9 +245,14 @@ public final class SyncEngine {
             sink.put(ordered);
         }
         Result r = new Result(embeddedRows, reusedRows, deletedRows, plan.unchanged(), plan.rejected());
-        logger.info("Applied {} changes: {} embedded ({} chunks), {} reused, {} deleted, {} unchanged, {} rejected",
-            changeCount, r.embedded(), toEmbed.size(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
+        logger.info("{} {} changes: {} embedded ({} chunks), {} reused, {} deleted, {} unchanged, {} rejected",
+            applied(), changeCount, r.embedded(), toEmbed.size(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
         return r;
+    }
+
+    /** How a batch's log line starts: a migration's next index says which index it is. */
+    private String applied() {
+        return counted ? "Applied" : "Next index: applied";
     }
 
     /** Counted only once the batch is written everywhere, so a failed attempt counts nothing. */

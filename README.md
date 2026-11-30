@@ -215,8 +215,15 @@ after a restart, and every test query's target first.
 vectors; live changes, shortened texts, deletes and a restart left exactly the predicted chunks
 (942) with none stale; reranked queries put every target first.
 
+**Verify, metrics and model migration, 30 November 2026:** `verify` found four hand-made faults
+(missing, stale, stray, orphaned) and `--fix` repaired them; CloudWatch counted the 61 changes
+exactly (31 embedded, 10 reused, 10 deleted, 10 unchanged); and an index was migrated from
+all-MiniLM (384 dimensions) to Bedrock Titan V2 (256) while changes kept arriving, with both
+indexes verified at 320 rows, every test query's target first on each, and only the new index
+written after cutover.
+
 Not yet tested live: the Fargate deployment (`deploy/keyvector.yaml`), the dead-letter queue
-and redrive, and TTL expiry.
+and redrive, TTL expiry, and the template's model migration parameters.
 
 ## License
 

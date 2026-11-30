@@ -1,4 +1,4 @@
-"""Writes e2e/titan.conf, e2e/minilm.conf and e2e/local.conf from keyvector.example.conf for one AWS account."""
+"""Writes the e2e configs (titan, minilm, local, chunked, migrate, cutover) from keyvector.example.conf for one AWS account."""
 import pathlib
 import sys
 
@@ -60,3 +60,28 @@ s = s.replace("  sink {", """  rerank {
   sink {""", 1)
 (here / "chunked.conf").write_text(s)
 print("wrote e2e/titan.conf, e2e/minilm.conf, e2e/local.conf and e2e/chunked.conf")
+# Model migration: the local embedder into movies-minilm, with a next block moving to Bedrock
+# Titan in movies-titan (a different model and dimension). Check the new index with
+# `keyvector verify --next --all` and `e2e.py verify movies-titan`.
+s = (here / "local.conf").read_text()
+# The same application name as local.conf: adding the next block is a restart that resumes the
+# stream from local.conf's checkpoint, as it would in a real deployment.
+s = s.replace("  metrics {", """  next {
+    embedder {
+      type = "bedrock"
+      model = "amazon.titan-embed-text-v2:0"
+      dimensions = 256
+      batch-size = 1
+      concurrency = 4
+      normalize = true
+    }
+    sink.vector-index = "movies-titan"
+  }
+
+  metrics {""", 1)
+(here / "migrate.conf").write_text(s)
+# The migration's cutover: Titan and movies-titan as the main settings, no next block, and
+# local.conf's application name, so the stream resumes where migrate.conf left it.
+s = (here / "titan.conf").read_text()
+(here / "cutover.conf").write_text(s.replace('application-name = "keyvector-e2e-titan"', 'application-name = "keyvector-e2e-local"'))
+print("wrote e2e/migrate.conf and e2e/cutover.conf")

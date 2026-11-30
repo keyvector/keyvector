@@ -3,6 +3,35 @@ title: What's new
 description: Every Keyvector release and update, newest first.
 ---
 
+## 30 November 2026: verify, metrics and changing the model
+
+- **`keyvector verify`** compares the index with the table in both directions and names every
+  vector that is missing, stale, orphaned or stray. `--fix` repairs them.
+- **CloudWatch metrics and alarms.** Rows embedded, reused, deleted and unchanged, failed attempts,
+  dead-lettered rows and lag, once a minute. The template alarms on lag and on dead letters.
+- **Change the model without downtime.** A `next` block names a new model and index, and every
+  change is written to both while `backfill --next` fills the new one and `verify --next` checks
+  it. The old index serves queries until you cut over.
+
+All three were tested against live AWS. `verify` found four faults made by hand and fixed them:
+
+![Terminal output: keyvector verify reports one missing, one stale, one orphaned and one stray vector and exits 1; verify --fix re-embeds 3 rows and deletes the orphan and the stray; a second verify is clean and exits 0](../../../assets/notes/live-test/verify-drift-and-fix.png)
+
+CloudWatch counted the 61 live changes exactly (31 embedded, 10 reused, 10 deleted,
+10 unchanged), with no failed attempts:
+
+![A CloudWatch graph of Keyvector's row counts per minute: a peak of 31 rows embedded and 10 each reused, deleted and unchanged at 21:31, small peaks during the migration at 21:36, and one row at 21:49 after the cutover](../../../assets/notes/live-test/cloudwatch-rows.png)
+
+An index was moved from all-MiniLM (384 dimensions) to Bedrock Titan V2 (256) while changes kept
+arriving. Both indexes ended with exactly 320 vectors for 320 rows, and each put every test
+query's target first:
+
+![Terminal output: backfill --next embeds 315 rows; verify --next --all is clean at 320 rows; verify --next --vectors is clean; queries return the same top movie on the current and the new index](../../../assets/notes/live-test/migration.png)
+
+[Change the model without downtime →](/guides/model-migration/) ·
+[Monitoring and verify →](/guides/monitoring/) ·
+[Full results →](/project/status/)
+
 ## 9 November 2026: dependency security update
 
 Every library Keyvector ships was checked against the OSV vulnerability database, including the

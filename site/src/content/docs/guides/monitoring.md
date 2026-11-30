@@ -33,6 +33,13 @@ minute by minute instead of falling silent.
 KCL, the library that reads the stream, publishes its own metrics under the application name.
 Keyvector's are the ones to alarm on.
 
+From a live run against AWS: 61 changes, counted exactly, then a restart (the lag spike is the
+changes that waited while the connector was stopped) and a model migration:
+
+![A CloudWatch graph of Keyvector's row counts per minute: a peak of 31 rows embedded and 10 each reused, deleted and unchanged](../../../assets/notes/live-test/cloudwatch-rows.png)
+
+![A CloudWatch graph of LagSeconds: about 1 second during live changes, and 87 seconds once, for changes made while the connector was stopped](../../../assets/notes/live-test/cloudwatch-lag.png)
+
 To switch them off, or change the namespace:
 
 ```hocon
@@ -99,6 +106,10 @@ a CI job:
 | `--all` | Check every row and every vector key. Reads the whole table and lists the whole index. |
 | `--vectors` | Also re-embed the sampled rows and compare with the stored vectors. Costs one embedding per row. |
 | `--fix` | Resync every row found missing, stale or orphaned, then delete the strays. Safe while `run` is running, because a resync reads each row's current state. |
+
+Against live AWS, with four faults made by hand:
+
+![Terminal output: keyvector verify reports one missing, one stale, one orphaned and one stray vector and exits 1; verify --fix re-embeds 3 rows and deletes the orphan and the stray; a second verify is clean and exits 0](../../../assets/notes/live-test/verify-drift-and-fix.png)
 
 ### What it can and can't see
 
