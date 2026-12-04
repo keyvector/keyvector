@@ -67,7 +67,7 @@ public class KeyvectorTargetMapper extends AbstractTargetMapper {
 
     private static SyncEngine engineFor(Settings s) {
         Embedder embedder = Embedders.create(s);
-        VectorSink sink = Sinks.create(s);
+        VectorSink sink = Sinks.create(s, null);
         try {
             int indexDimensions = sink.dimensions();
             if (indexDimensions != s.dimensions()) {
@@ -84,7 +84,7 @@ public class KeyvectorTargetMapper extends AbstractTargetMapper {
     }
 
     private void checkStream() {
-        try (KeyspacesStreamsClient client = KeyspacesStreamsClient.builder().region(Region.of(settings.region())).build()) {
+        try (KeyspacesStreamsClient client = KeyspacesStreamsClient.builder().region(Region.of(settings.requireRegion("the Keyspaces stream"))).build()) {
             StreamLocator.find(client, settings.keyspace(), settings.table(), null).ifPresent(stream -> {
                 StreamLocator.requireNewImages(stream.streamViewType());
                 if (stream.streamViewType() == StreamViewType.NEW_IMAGE) {

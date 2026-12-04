@@ -47,7 +47,7 @@ class SyncEngineTest {
         }
     }
 
-    static final class FakeSink implements VectorSink {
+    static class FakeSink implements VectorSink {
         final Map<String, VectorDoc> index = new HashMap<>();
         int puts;
         final List<String> putOrder = new ArrayList<>();

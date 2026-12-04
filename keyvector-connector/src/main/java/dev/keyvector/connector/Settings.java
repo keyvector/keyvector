@@ -48,6 +48,8 @@ public record Settings(
     String sinkType,
     String vectorBucket,
     String vectorIndex,
+    String sinkKeyspace,
+    String sinkTable,
     int chunkWords,
     int chunkOverlapWords,
     int maxChunks,
@@ -79,21 +81,30 @@ public record Settings(
         }
         Settings current = from(c);
         Settings next = read(c, true);
-        if (next.vectorBucket().equals(current.vectorBucket()) && next.vectorIndex().equals(current.vectorIndex())) {
-            throw new IllegalArgumentException("next.sink.vector-index is the index already in use (" + current.vectorIndex()
+        boolean cassandra = "cassandra".equals(next.sinkType());
+        if (cassandra ? next.sinkTable().isBlank() : next.vectorIndex().isBlank()) {
+            throw new IllegalArgumentException((cassandra ? "next.sink.table" : "next.sink.vector-index")
+                + " is required: a migration writes to a new, empty index of its own");
+        }
+        if (next.sinkId().equals(current.sinkId())) {
+            String setting = "cassandra".equals(next.sinkType()) ? "next.sink.table" : "next.sink.vector-index";
+            throw new IllegalArgumentException(setting + " names the index already in use (" + current.sinkId()
                 + "); a migration writes to a new, empty index");
         }
         return next;
     }
 
     private static Settings read(Config c, boolean next) {
-        String region = getConfigValue(c, "keyvector.stream.region", "", true);
+        // Only the AWS pieces need a region (Keyspaces, Bedrock, S3 Vectors); each asks for it.
+        String region = getConfigValue(c, "keyvector.stream.region", "", false);
+        String keyspace = getConfigValue(c, "keyvector.stream.keyspace-name", "", true);
+        String table = getConfigValue(c, "keyvector.stream.table-name", "", true);
         String emb = next && section(c, NEXT + ".embedder") ? NEXT + ".embedder" : "keyvector.embedder";
         Paths p = new Paths(c, next ? NEXT : null);
         return new Settings(
             region,
-            getConfigValue(c, "keyvector.stream.keyspace-name", "", true),
-            getConfigValue(c, "keyvector.stream.table-name", "", true),
+            keyspace,
+            table,
             getConfigValue(c, p.of("sync.text-columns"), List.<String>of(), false),
             getConfigValue(c, p.of("sync.text-template"), "", false),
             getConfigValue(c, p.of("sync.max-text-chars"), 8000, false),
@@ -118,8 +129,11 @@ public record Settings(
             getConfigValue(c, emb + ".max-tokens", 0, false),
             getConfigValue(c, emb + ".threads", 0, false),
             getConfigValue(c, p.of("sink.type"), "s3vectors", false).trim().toLowerCase(),
-            getConfigValue(c, p.of("sink.vector-bucket"), "", true),
-            getConfigValue(c, next ? NEXT + ".sink.vector-index" : "keyvector.sink.vector-index", "", true),
+            getConfigValue(c, p.of("sink.vector-bucket"), "", false),
+            getConfigValue(c, next ? NEXT + ".sink.vector-index" : "keyvector.sink.vector-index", "", false),
+            getConfigValue(c, p.of("sink.keyspace"), keyspace, false),
+            // Like vector-index, never inherited by a migration: two models in one table is what it avoids.
+            getConfigValue(c, next ? NEXT + ".sink.table" : "keyvector.sink.table", next ? "" : table + "_vectors", false),
             getConfigValue(c, p.of("sync.chunk-words"), 0, false),
             getConfigValue(c, p.of("sync.chunk-overlap-words"), -1, false),
             getConfigValue(c, p.of("sync.max-chunks"), 100, false),
@@ -151,6 +165,21 @@ public record Settings(
         String prefix = KeyspacesConfig.convertToEnvVarName(path) + "_";
         return System.getenv().entrySet().stream()
             .anyMatch(e -> e.getKey().startsWith(prefix) && !e.getValue().isBlank());
+    }
+
+    /** The region, for a piece that runs on AWS; a clear error when none is set. */
+    public String requireRegion(String forWhat) {
+        if (region == null || region.isBlank()) {
+            throw new IllegalArgumentException("stream.region (STREAM_REGION) is required for " + forWhat);
+        }
+        return region;
+    }
+
+    /** The index this configuration writes to, whatever the sink: two equal ids are one index. */
+    public String sinkId() {
+        return "cassandra".equals(sinkType)
+            ? "cassandra " + sinkKeyspace + "." + sinkTable
+            : sinkType + " " + vectorBucket + "/" + vectorIndex;
     }
 
     public Planner planner() {

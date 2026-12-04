@@ -47,6 +47,11 @@ public final class Chunker {
         return maxChunks;
     }
 
+    /** The settings that decide how a text is split; part of a chunked row's text hash. */
+    public String signature() {
+        return "chunks:" + maxWords + "/" + overlap + "/" + maxChunks;
+    }
+
     /** Characters a chunk suffix can take ({@code #} and the largest chunk number). */
     public int keySuffixLength() {
         return 1 + Integer.toString(maxChunks - 1).length();

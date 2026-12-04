@@ -19,6 +19,8 @@ import dev.keyvector.connector.model.Chunker;
 import dev.keyvector.connector.model.Planner;
 import dev.keyvector.connector.model.RowKey;
 import dev.keyvector.connector.sink.Documents;
+import dev.keyvector.connector.sink.Hashes;
+import dev.keyvector.connector.sink.RowHashes;
 import dev.keyvector.connector.sink.VectorSink;
 
 /**
@@ -40,7 +42,8 @@ import dev.keyvector.connector.sink.VectorSink;
  * <p>The text itself is compared only when the index stores it ({@code sync.store-text-as})
  * or when {@code compareVectors} re-embeds the sampled rows: a vector cannot be read back
  * into words. Without either, a row whose text changed but whose metadata did not looks the
- * same as a correct one, and the report says so.
+ * same as a correct one, and the report says so. A sink that {@linkplain VectorSink#keepsHashes()
+ * keeps hashes} (Cassandra) is the exception: the text's hash is compared, at no embedding cost.
  *
  * <p>Read-only unless {@link #fix} is called. Fixing goes through {@link Resync}, which reads
  * each row's current state, so it is safe while the stream is running.
@@ -94,7 +97,7 @@ public final class Verify {
 
     public Report run(Options o) throws Exception {
         Report report = new Report();
-        report.textCompared = o.compareVectors() || planner.metadata().textKey() != null;
+        report.textCompared = o.compareVectors() || planner.metadata().textKey() != null || sink.keepsHashes();
         checkRows(o, report);
         checkKeys(o, report);
         logger.info("Verify: {} rows and {} vector keys checked; {} missing, {} stale, {} orphaned, {} strays, {} unreadable",
@@ -172,6 +175,9 @@ public final class Verify {
                 present.add(e);
             }
         }
+        if (sink.keepsHashes() && !present.isEmpty()) {
+            present = compareHashes(present, report);
+        }
         if (compareVectors && embedder != null && !present.isEmpty()) {
             compareVectors(present, report);
         }
@@ -209,6 +215,24 @@ public final class Verify {
     /** Through the same conversion stored metadata went through, so 3.0 and 3 compare equal. */
     static Map<String, Object> normalize(Map<String, Object> meta) {
         return Documents.toMap(Documents.of(meta));
+    }
+
+    /** Marks stale every row whose text no longer hashes to what was embedded; returns the rest. */
+    private List<Expected> compareHashes(List<Expected> present, Report report) throws Exception {
+        List<String> keys = new ArrayList<>(present.size());
+        present.forEach(e -> keys.add(e.indexKey()));
+        Map<String, Hashes> stored = sink.hashes(keys);
+        List<Expected> same = new ArrayList<>(present.size());
+        for (Expected e : present) {
+            Hashes was = stored.get(e.indexKey());
+            String now = RowHashes.of(e.action().text(), e.action().metadata(), chunker == null ? null : chunker.signature()).text();
+            if (was != null && !now.equals(was.text())) {
+                report.stale.add(e.row());
+            } else {
+                same.add(e);
+            }
+        }
+        return same;
     }
 
     private void compareVectors(List<Expected> present, Report report) throws Exception {

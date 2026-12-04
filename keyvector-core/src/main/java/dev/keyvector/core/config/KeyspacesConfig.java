@@ -155,7 +155,8 @@ public class KeyspacesConfig {
     }
     
     public synchronized CqlSession getOrCreateCqlSession() {
-        if (session == null) {
+        // A caller that closed the shared session (try-with-resources) gets a new one.
+        if (session == null || session.isClosed()) {
             File file = new File(configPath);
             session = CqlSession.builder()
             .withConfigLoader(file.exists()
@@ -376,9 +377,11 @@ public class KeyspacesConfig {
         keyspaceName = getConfigValue(config, "keyvector.stream.keyspace-name", "", false);
         tableName = getConfigValue(config, "keyvector.stream.table-name", "", false);
         streamName = getConfigValue(config, "keyvector.stream.stream-name", "", false);
-        region = getConfigValue(config, "keyvector.stream.region", "", true);
+        // Required only by the AWS pieces, which say so: a Cassandra 5 setup needs none.
+        region = getConfigValue(config, "keyvector.stream.region", "", false);
         streamArn = getConfigValue(config, "keyvector.stream.stream-arn", "", false);
-        applicationName = getConfigValue(config, "keyvector.stream.application-name", "my-stream-app", true);
+        // The Keyspaces stream's lease table; nothing else needs it.
+        applicationName = getConfigValue(config, "keyvector.stream.application-name", "my-stream-app", false);
         
         skipShardSyncAtWorkerInitializationIfLeasesExist = getConfigValue(config, "keyvector.coordinator.skip-shard-sync-at-worker-initialization-if-leases-exist", true, false);
         parentShardPollIntervalMillis = getConfigValue(config, "keyvector.coordinator.parent-shard-poll-interval-millis", 1000, false);

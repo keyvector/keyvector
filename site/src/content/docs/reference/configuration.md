@@ -15,6 +15,7 @@ container entirely this way.
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `stream.region` | | The AWS region. Needed for Keyspaces, Bedrock and S3 Vectors; not for open-source Cassandra with a local or TEI embedder. |
 | `stream.keyspace-name`, `stream.table-name` | | The table to sync. |
 | `stream.application-name` | | Names the KCL lease tables. One per table; changing it starts the stream over. |
 | `sync.text-columns` | | Columns joined (blank line between) as the text to embed. |
@@ -41,7 +42,10 @@ container entirely this way.
 | `embedder.concurrency` | `4` | Requests in flight. |
 | `embedder.requests-per-minute` | `0` (Titan: `60`) | Most requests started per minute; 0 means no limit. |
 | `embedder.document-prefix`, `query-prefix` | | For models that want them. |
-| `sink.vector-bucket`, `sink.vector-index` | | The S3 Vectors index. |
+| `sink.type` | `s3vectors` | `s3vectors`, or `cassandra` for a companion table in an open-source Cassandra 5 cluster. See [Open-source Cassandra 5](/guides/cassandra/). |
+| `sink.vector-bucket`, `sink.vector-index` | | `s3vectors`: the index. |
+| `sink.keyspace` | `stream.keyspace-name` | `cassandra`: the companion table's keyspace. |
+| `sink.table` | `<table>_vectors` | `cassandra`: the companion table. `keyvector create-table` creates it. |
 | `rerank.model` | | A Hugging Face cross-encoder with an ONNX export. Set it to rerank `keyvector query` results. |
 | `rerank.model-revision` | `main` | Pin a commit hash. |
 | `rerank.model-path` | | A directory holding the reranker's files; nothing is downloaded. |
@@ -50,7 +54,12 @@ container entirely this way.
 | `metrics.enabled` | `true` | Publish counts and lag to CloudWatch once a minute while `run` is running. |
 | `metrics.namespace` | `Keyvector` | The CloudWatch namespace. The template's alarms expect the default. |
 | `next.embedder` | the current `embedder` | A model migration's new model. Replaces `embedder` whole when given; keys are never mixed. See [Change the model without downtime](/guides/model-migration/). |
-| `next.sink.vector-index` | | The new index a migration writes to alongside the current one. Required when `next` is set, and must not be the current index. |
+| `next.sink.vector-index` | | The new index a migration writes to alongside the current one. Required when `next` is set (with `sink.type = cassandra`, `next.sink.table` instead), and must not be the current one. |
 | `next.sink.*`, `next.sync.*` | the current values | Override single sink or sync keys for the new index, e.g. `next.sync.chunk-words` to re-chunk. |
 | `processor.max-attempts` | `10` | After this many failures a batch goes to the dead-letter queue, if set. |
 | `processor.dead-letter-queue-url` | | SQS queue for batches that keep failing. Without one, the shard keeps retrying. |
+
+The `datastax-java-driver` block configures the Cassandra driver that `backfill`, `resync`,
+`verify`, `query` and the `cassandra` sink connect through: contact points, data center, TLS and
+authentication. For Keyspaces it uses SigV4; for open-source Cassandra, plain contact points and,
+if the cluster needs it, `PlainTextAuthProvider`.

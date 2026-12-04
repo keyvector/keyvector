@@ -3,7 +3,7 @@ title: Status and testing
 description: What has been tested against live AWS, and what hasn't yet.
 ---
 
-**Pre-release, version 0.1.** 287 unit tests cover:
+**Pre-release, version 0.1.** 302 unit tests cover:
 - the sync rules
 - key encoding
 - the embedders
@@ -17,6 +17,25 @@ description: What has been tested against live AWS, and what hasn't yet.
 - `verify`'s five kinds of drift, and `--fix`
 - the metrics, including lag on a stuck batch
 - model migration: writing to both indexes, retries, counting once, and the `next` settings
+- the Cassandra 5 sink: skipping unchanged rows by their stored hash, chunked or not; and, against
+  a real Cassandra 5 when `KEYVECTOR_CASSANDRA` names one, writes, search order and distances,
+  filters and the stored hashes
+
+## Tested against open-source Cassandra 5 (3 December 2026)
+
+Cassandra 5.0.9 in Docker, one node, with the in-process all-MiniLM-L6-v2 and, for the
+migration, bge-small-en-v1.5. No AWS account was involved. There's no change stream for
+open-source Cassandra yet, so this covers the batch commands.
+
+| Step | Result |
+|---|---|
+| `keyvector check`, before and after `create-table` | Named the missing table and printed its CQL; then every check passed |
+| Backfill, then backfill again | 5 rows embedded, then 0 embedded and 5 unchanged: the stored hashes caught them |
+| Query, with and without filters | Expected rows first; `{"genre": "drama"}` and `{"year": 2013}` filtered; an S3 Vectors operator was refused by name |
+| Four edits made behind Keyvector's back | `verify --all` found the missing, stale and orphaned rows, including a changed overview, which S3 Vectors only catches with `--vectors` |
+| `resync` of a metadata-only change | Reused the stored vector |
+| `verify --all --fix`, then `verify --all` | Fixed, then clean |
+| Model migration into a second, chunked table | `backfill --next`, `resync` writing both tables, `verify --next` and `verify` clean, `query --next` found the right row |
 
 ## Tested end to end against live AWS (2 November 2026)
 
