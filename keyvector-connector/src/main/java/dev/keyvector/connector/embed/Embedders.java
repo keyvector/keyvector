@@ -39,7 +39,7 @@ public final class Embedders {
                     s.embedderModel().startsWith("text-embedding-3"), s.apiKeyEnv(),
                     s.batchSize(), s.concurrency(), s.documentPrefix(), s.queryPrefix());
             case "bedrock":
-                return BedrockEmbedder.create(s.embedderModel(), s.dimensions(), s.normalize(), s.region(),
+                return BedrockEmbedder.create(s.embedderModel(), s.dimensions(), s.normalize(), s.requireRegion("embedder.type = bedrock"),
                     s.batchSize(), s.concurrency(), s.documentPrefix(), s.queryPrefix());
             default:
                 throw new IllegalArgumentException("embedder.type must be local, tei, bedrock or openai; got " + s.embedderType());

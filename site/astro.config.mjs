@@ -49,6 +49,7 @@ export default defineConfig({
 						{ label: 'Long text and reranking', slug: 'guides/long-text' },
 						{ label: 'Monitoring and verify', slug: 'guides/monitoring' },
 						{ label: 'Change the model', slug: 'guides/model-migration' },
+						{ label: 'Open-source Cassandra 5', slug: 'guides/cassandra' },
 					],
 				},
 				{

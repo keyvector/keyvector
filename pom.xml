@@ -39,6 +39,9 @@
         <!-- Transitive versions pinned past known vulnerabilities (Netty, Guava, Apache HttpClient). -->
         <netty.version>4.1.140.Final</netty.version>
         <guava.version>33.8.0-jre</guava.version>
+        <!-- 4.17 is the first driver with vector<float, n> (CqlVector), which the Cassandra 5 sink
+             needs; the SigV4 plugin alone would bring 4.13. -->
+        <java-driver.version>4.17.0</java-driver.version>
         <httpclient5.version>5.6.5</httpclient5.version>
         <httpcore5.version>5.4.4</httpcore5.version>
         <djl.tokenizers.version>0.40.0</djl.tokenizers.version>
@@ -53,6 +56,16 @@
                 <version>${netty.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.datastax.oss</groupId>
+                <artifactId>java-driver-core</artifactId>
+                <version>${java-driver.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.datastax.oss</groupId>
+                <artifactId>java-driver-query-builder</artifactId>
+                <version>${java-driver.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.google.guava</groupId>

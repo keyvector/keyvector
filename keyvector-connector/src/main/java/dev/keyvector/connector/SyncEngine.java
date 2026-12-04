@@ -2,6 +2,7 @@ package dev.keyvector.connector;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,6 +16,8 @@ import dev.keyvector.connector.model.Change;
 import dev.keyvector.connector.model.Chunker;
 import dev.keyvector.connector.model.Planner;
 import dev.keyvector.connector.model.RowKey;
+import dev.keyvector.connector.sink.Hashes;
+import dev.keyvector.connector.sink.RowHashes;
 import dev.keyvector.connector.sink.VectorDoc;
 import dev.keyvector.connector.sink.VectorSink;
 import dev.keyvector.core.metrics.SyncMetrics;
@@ -33,6 +36,12 @@ import dev.keyvector.core.metrics.SyncMetrics;
  * read before anything is written. Stale chunks are deleted before the new ones are put, and
  * chunk 0 is deleted last and written last, so a batch that fails halfway leaves a count that
  * still covers every chunk left behind, and the retry finishes the job.
+ *
+ * <p>With a sink that {@linkplain VectorSink#keepsHashes() keeps hashes}, a row the planner would
+ * embed is first compared with what is stored: the same text is not embedded again, and is not
+ * written at all when its metadata is the same too. That is what lets a source with no old image
+ * (Cassandra's CDC, which also delivers each change once per replica) avoid paying for an
+ * embedding on every event.
  */
 public final class SyncEngine {
 
@@ -138,6 +147,27 @@ public final class SyncEngine {
             }
         }
 
+        boolean hashed = sink.keepsHashes();
+        int unchanged = plan.unchanged();
+        if (hashed && !toEmbed.isEmpty()) {
+            List<String> keys = new ArrayList<>(toEmbed.size());
+            toEmbed.forEach(a -> keys.add(a.key()));
+            Map<String, Hashes> stored = sink.hashes(keys);
+            for (Iterator<Action> it = toEmbed.iterator(); it.hasNext(); ) {
+                Action a = it.next();
+                Hashes was = stored.get(a.key());
+                Hashes now = RowHashes.of(a.text(), a.metadata(), null);
+                if (was != null && now.text().equals(was.text())) {
+                    it.remove();
+                    if (now.metadata().equals(was.metadata())) {
+                        unchanged++;
+                    } else {
+                        toReuse.add(a);
+                    }
+                }
+            }
+        }
+
         List<VectorDoc> docs = new ArrayList<>(toEmbed.size() + toReuse.size());
         int reused = 0;
         if (!toReuse.isEmpty()) {
@@ -147,7 +177,7 @@ public final class SyncEngine {
             for (Action a : toReuse) {
                 float[] v = stored.get(a.key());
                 if (v != null) {
-                    docs.add(new VectorDoc(a.key(), v, a.metadata()));
+                    docs.add(new VectorDoc(a.key(), v, a.metadata(), hashed ? RowHashes.of(a.text(), a.metadata(), null) : null));
                     reused++;
                 } else {
                     // Only the metadata changed, but the row was never indexed (it predates the
@@ -162,7 +192,7 @@ public final class SyncEngine {
             List<float[]> vectors = embedder.embedDocuments(texts);
             for (int i = 0; i < toEmbed.size(); i++) {
                 Action a = toEmbed.get(i);
-                docs.add(new VectorDoc(a.key(), vectors.get(i), a.metadata()));
+                docs.add(new VectorDoc(a.key(), vectors.get(i), a.metadata(), hashed ? RowHashes.of(a.text(), a.metadata(), null) : null));
             }
         }
         if (!docs.isEmpty()) {
@@ -171,7 +201,7 @@ public final class SyncEngine {
         if (!toDelete.isEmpty()) {
             sink.delete(toDelete);
         }
-        Result r = new Result(toEmbed.size(), reused, toDelete.size(), plan.unchanged(), plan.rejected());
+        Result r = new Result(toEmbed.size(), reused, toDelete.size(), unchanged, plan.rejected());
         logger.info("{} {} changes: {} embedded, {} reused, {} deleted, {} unchanged, {} rejected",
             applied(), changes.size(), r.embedded(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
         return r;
@@ -182,6 +212,17 @@ public final class SyncEngine {
         plan.actions().forEach(a -> rows.add(a.key()));
         Map<String, Integer> oldCounts = storedChunkCounts(rows);
         String textKey = planner.metadata().textKey();
+        boolean hashed = sink.keepsHashes();
+        Map<String, Hashes> storedHashes = Map.of();
+        if (hashed) {
+            List<String> firsts = new ArrayList<>();
+            plan.actions().stream().filter(a -> a.kind() == Action.Kind.UPSERT && !a.reuseVector())
+                .forEach(a -> firsts.add(RowKey.chunkKey(a.key(), 0)));
+            if (!firsts.isEmpty()) {
+                storedHashes = sink.hashes(firsts);
+            }
+        }
+        int unchanged = plan.unchanged();
 
         List<Piece> toEmbed = new ArrayList<>();
         List<VectorDoc> docs = new ArrayList<>();
@@ -193,6 +234,16 @@ public final class SyncEngine {
             int old = oldCounts.getOrDefault(row, 0);
             int keep = 0;
             if (a.kind() == Action.Kind.UPSERT) {
+                Hashes now = hashed ? RowHashes.of(a.text(), a.metadata(), chunker.signature()) : null;
+                boolean reuse = a.reuseVector();
+                Hashes was = now == null || reuse ? null : storedHashes.get(RowKey.chunkKey(row, 0));
+                if (was != null && now.text().equals(was.text())) {
+                    if (now.metadata().equals(was.metadata())) {
+                        unchanged++;
+                        continue;
+                    }
+                    reuse = true;
+                }
                 List<String> chunks = chunker.split(a.text());
                 keep = chunks.size();
                 List<Piece> pieces = new ArrayList<>(keep);
@@ -203,9 +254,9 @@ public final class SyncEngine {
                     }
                     meta.put(CHUNK, i);
                     meta.put(CHUNKS, keep);
-                    pieces.add(new Piece(RowKey.chunkKey(row, i), chunks.get(i), meta));
+                    pieces.add(new Piece(RowKey.chunkKey(row, i), chunks.get(i), meta, i == 0 ? now : null));
                 }
-                List<VectorDoc> stored = a.reuseVector() ? storedVectors(pieces) : null;
+                List<VectorDoc> stored = reuse ? storedVectors(pieces) : null;
                 if (stored != null) {
                     docs.addAll(stored);
                     reusedRows++;
@@ -230,7 +281,7 @@ public final class SyncEngine {
             List<float[]> vectors = embedder.embedDocuments(texts);
             for (int i = 0; i < toEmbed.size(); i++) {
                 Piece p = toEmbed.get(i);
-                docs.add(new VectorDoc(p.key(), vectors.get(i), p.metadata()));
+                docs.add(new VectorDoc(p.key(), vectors.get(i), p.metadata(), p.hashes()));
             }
         }
         if (!toDelete.isEmpty()) {
@@ -244,7 +295,7 @@ public final class SyncEngine {
             docs.stream().filter(d -> RowKey.chunkOf(d.key()) == 0).forEach(ordered::add);
             sink.put(ordered);
         }
-        Result r = new Result(embeddedRows, reusedRows, deletedRows, plan.unchanged(), plan.rejected());
+        Result r = new Result(embeddedRows, reusedRows, deletedRows, unchanged, plan.rejected());
         logger.info("{} {} changes: {} embedded ({} chunks), {} reused, {} deleted, {} unchanged, {} rejected",
             applied(), changeCount, r.embedded(), toEmbed.size(), r.reused(), r.deleted(), r.unchanged(), r.rejected());
         return r;
@@ -284,7 +335,7 @@ public final class SyncEngine {
     }
 
     /** One chunk of a row, before it is embedded. */
-    private record Piece(String key, String text, Map<String, Object> metadata) {
+    private record Piece(String key, String text, Map<String, Object> metadata, Hashes hashes) {
     }
 
     /** The stored vectors for every chunk, with new metadata; null if any chunk is missing. */
@@ -298,7 +349,7 @@ public final class SyncEngine {
             if (v == null) {
                 return null;
             }
-            out.add(new VectorDoc(p.key(), v, p.metadata()));
+            out.add(new VectorDoc(p.key(), v, p.metadata(), p.hashes()));
         }
         return out;
     }

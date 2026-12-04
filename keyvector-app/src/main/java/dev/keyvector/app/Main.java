@@ -28,6 +28,7 @@ import dev.keyvector.connector.embed.local.ModelFiles;
 import dev.keyvector.connector.model.Planner;
 import dev.keyvector.connector.query.KeyvectorQuery;
 import dev.keyvector.connector.query.Reranker;
+import dev.keyvector.connector.sink.CassandraSchema;
 import dev.keyvector.connector.sink.Sinks;
 import dev.keyvector.connector.sink.VectorSink;
 import dev.keyvector.core.config.KeyspacesConfig;
@@ -54,7 +55,7 @@ public final class Main {
         "      --limit N               stop after N rows",
         "      --skip-existing         leave rows that already have a vector (to resume a backfill)",
         "      --next                  fill the index a model migration is moving to (keyvector.next)",
-        "  resync KEY [KEY...]       Re-read these rows from Keyspaces and fix their vectors",
+        "  resync KEY [KEY...]       Re-read these rows from the table and fix their vectors",
         "  redrive [--queue-url U]   Resync every row parked in the dead-letter queue",
         "  verify                    Compare the index with the table and report drift (exit 1 if any)",
         "      --sample N              rows to check, and vector keys to trace back (default 1000)",
@@ -64,11 +65,12 @@ public final class Main {
         "      --next                  check the index a model migration is moving to instead",
         "  query TEXT                Semantic search; prints one JSON line per hit",
         "      --top-k N               results (default 10, at most 100)",
-        "      --filter JSON           S3 Vectors metadata filter, e.g. '{\"genre\":\"drama\"}'",
+        "      --filter JSON           metadata filter, e.g. '{\"genre\":\"drama\"}' (S3 Vectors also takes operators)",
         "      --no-rows               return keys and metadata without reading Keyspaces",
         "      --no-rerank             rank by vector distance even when rerank.model is set",
         "      --next                  search the index a model migration is moving to, with its model",
-        "  check                     Validate the configuration against AWS without writing anything",
+        "  check                     Validate the configuration without writing anything",
+        "  create-table [--next]     Create the companion table and indexes for sink.type = cassandra",
         "  fetch-model REPO          Download a Hugging Face model for embedder.type = local into the cache",
         "      --revision R            commit hash or branch (default main; pin a hash in production)",
         "      --reranker              the repo is a reranker (rerank.model), not an embedding model",
@@ -133,7 +135,7 @@ public final class Main {
                 withEngine(config, settings, next, (rows, engine, sink, embedder) -> {
                     String queue = args.get("queue-url", KeyspacesConfig.getConfigValue(config.getConfig(),
                         "keyvector.processor.dead-letter-queue-url", "", false));
-                    System.out.println(Json.write(summary(new Redrive(new Resync(rows, engine), queue, settings.region()).drain())));
+                    System.out.println(Json.write(summary(new Redrive(new Resync(rows, engine), queue, settings.requireRegion("the dead-letter queue")).drain())));
                 });
                 break;
             case "verify":
@@ -143,6 +145,9 @@ public final class Main {
                 break;
             case "query":
                 query(config, target, args);
+                break;
+            case "create-table":
+                createTable(config, target);
                 break;
             case "check":
                 System.exit(Check.run(config, settings) ? 0 : 1);
@@ -164,9 +169,9 @@ public final class Main {
      * stay the first index's.
      */
     private static void withEngine(KeyspacesConfig config, Settings settings, Settings alsoNext, EngineTask task) throws Exception {
-        try (Embedder embedder = Embedders.create(settings); VectorSink sink = Sinks.create(settings);
+        try (Embedder embedder = Embedders.create(settings); VectorSink sink = Sinks.create(settings, config::getOrCreateCqlSession);
              Embedder nextEmbedder = alsoNext == null ? null : Embedders.create(alsoNext);
-             VectorSink nextSink = alsoNext == null ? null : Sinks.create(alsoNext)) {
+             VectorSink nextSink = alsoNext == null ? null : Sinks.create(alsoNext, config::getOrCreateCqlSession)) {
             CqlSession session = config.getOrCreateCqlSession();
             try {
                 KeyspacesRows rows = new KeyspacesRows(session, settings.keyspace(), settings.table());
@@ -243,7 +248,7 @@ public final class Main {
         }
         Map<String, Object> filter = args.has("filter") ? Json.readMap(args.get("filter", "{}")) : null;
         Reranker reranker = args.has("no-rerank") ? null : Embedders.reranker(settings);
-        try (Embedder embedder = Embedders.create(settings); VectorSink sink = Sinks.create(settings)) {
+        try (Embedder embedder = Embedders.create(settings); VectorSink sink = Sinks.create(settings, config::getOrCreateCqlSession)) {
             CqlSession session = args.has("no-rows") ? null : config.getOrCreateCqlSession();
             try {
                 KeyspacesRows rows = session == null ? null : new KeyspacesRows(session, settings.keyspace(), settings.table());
@@ -267,13 +272,31 @@ public final class Main {
                     System.out.println(Json.write(line));
                 }
             } finally {
-                if (session != null) {
-                    session.close();
-                }
+                config.close();
                 if (reranker != null) {
                     reranker.close();
                 }
             }
+        }
+    }
+
+    /** Creates the Cassandra sink's table and indexes; running it again adds only what is missing. */
+    private static void createTable(KeyspacesConfig config, Settings s) {
+        if (!"cassandra".equals(s.sinkType())) {
+            throw new IllegalArgumentException("create-table is for sink.type = cassandra; an S3 Vectors index is created"
+                + " with the CloudFormation template or the console");
+        }
+        CqlSession session = config.getOrCreateCqlSession();
+        try {
+            for (String cql : CassandraSchema.statements(s)) {
+                System.out.println(cql + ";");
+                session.execute(com.datastax.oss.driver.api.core.cql.SimpleStatement.newInstance(cql)
+                    .setTimeout(java.time.Duration.ofSeconds(60)));
+            }
+            session.checkSchemaAgreement();
+            System.out.println("Created " + s.sinkKeyspace() + "." + s.sinkTable() + " with " + s.dimensions() + " dimensions.");
+        } finally {
+            config.close();
         }
     }
 

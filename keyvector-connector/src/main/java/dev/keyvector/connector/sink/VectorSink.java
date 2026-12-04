@@ -20,6 +20,19 @@ public interface VectorSink extends AutoCloseable {
     Map<String, Map<String, Object>> metadata(List<String> keys) throws Exception;
 
     /**
+     * True when this sink stores {@link Hashes} with each vector, so an unchanged row can be
+     * recognised without its old image. False by default: S3 Vectors does not keep them.
+     */
+    default boolean keepsHashes() {
+        return false;
+    }
+
+    /** The stored hashes for these keys; a key with no vector, or none recorded, is absent. */
+    default Map<String, Hashes> hashes(List<String> keys) throws Exception {
+        return Map.of();
+    }
+
+    /**
      * Every key in the index, in the store's own order, until {@code consumer} returns false.
      * Used by {@code keyvector verify}; a store that cannot list says so.
      */

@@ -192,7 +192,7 @@ settings that matter:
 ## Project status
 
 Pre-release (0.1). The unit tests cover the sync rules, key encoding, the embedders and the
-retry and dead-letter behaviour, chunking, reranking, verify, the metrics and model migration (`mvn test`, 287 tests).
+retry and dead-letter behaviour, chunking, reranking, verify, the metrics, model migration and the Cassandra 5 sink (`mvn test`, 302 tests).
 
 **Tested end to end against live AWS on 2 November 2026** (Keyspaces CDC in us-east-1,
 S3 Vectors, Bedrock Titan V2 and a local TEI with all-MiniLM-L6-v2), with the kit in
